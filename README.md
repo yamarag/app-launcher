@@ -4,4 +4,4 @@
 
 いまは設計書だけがある状態。ゲーム管理アプリ（`game-collection`）の後に作る。
 
-- 設計書：[docs/design/2026-11-30-app-launcher-design.md](docs/design/2026-11-30-app-launcher-design.md)
+- 設計書：[docs/superpowers/specs/2026-11-30-app-launcher-design.md](docs/superpowers/specs/2026-11-30-app-launcher-design.md)
