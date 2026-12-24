@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# コミットの前に、ステージした変更に秘密情報がないか gitleaks で調べる。
+# 見つかったらコミットを止める。見つけた値は伏せて表示する。
+set -euo pipefail
+
+if command -v gitleaks >/dev/null 2>&1; then
+  runner=(gitleaks)
+elif command -v mise >/dev/null 2>&1 && mise which gitleaks >/dev/null 2>&1; then
+  runner=(mise exec -- gitleaks)
+else
+  echo "gitleaks が見つかりません。mise install で入れてから、もう一度コミットしてください。" >&2
+  exit 1
+fi
+
+if ! "${runner[@]}" git --pre-commit --staged --redact --no-banner --verbose; then
+  echo "秘密情報らしい文字列が見つかったため、コミットを止めました。該当の変更を取り除いてから、もう一度コミットしてください。" >&2
+  exit 1
+fi

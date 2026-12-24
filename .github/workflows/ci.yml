@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # On main every commit gets its own group, so no run is canceled or replaced.
+  # On other branches a newer push cancels the older run.
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    uses: yamarag/shared-workflows/.github/workflows/web.yml@v1.1.1
+  secrets:
+    uses: yamarag/shared-workflows/.github/workflows/secrets.yml@v1.1.1
+  # 次のジョブは、その技術を足したら有効にする。足すときに満たすことは、
+  # shared-workflows の README の「呼ぶ側の約束」を見る。Dependabot はコメントの行を上げないので、
+  # 有効にするときは上のジョブと同じバージョンにそろえる。
+  #
+  # Tauri を足したら（mise.toml に rust と components = "rustfmt,clippy"、
+  # tauri.conf.json の frontendDist は bun run build の出力）
+  # rust:
+  #   uses: yamarag/shared-workflows/.github/workflows/rust.yml@v1.1.1
+  #
+  # 中継役（relay/。Bun のワークスペースに typecheck・test）を足したら
+  # worker:
+  #   uses: yamarag/shared-workflows/.github/workflows/worker.yml@v1.1.1
+  #
+  # Supabase を足したら（mise.toml に Supabase CLI、package.json に test:integration。
+  # ポートは 54320〜54329 のまま）
+  # supabase:
+  #   uses: yamarag/shared-workflows/.github/workflows/supabase.yml@v1.1.1
