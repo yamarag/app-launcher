@@ -19,6 +19,23 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const USER_AGENT: &str = "app-launcher";
 
+#[cfg(test)]
+thread_local! {
+    /// Lets a test say what `https_only` answers, one answer for each client that is built.
+    static HTTPS_ONLY_ANSWERS: std::cell::RefCell<std::collections::VecDeque<bool>> =
+        Default::default();
+}
+
+/// Whether a client may use only `https`, for the first URL and for every redirect. Only
+/// debug builds allow `http`, for the local server of the tests.
+fn https_only() -> bool {
+    #[cfg(test)]
+    if let Some(answer) = HTTPS_ONLY_ANSWERS.with_borrow_mut(|answers| answers.pop_front()) {
+        return answer;
+    }
+    !cfg!(debug_assertions)
+}
+
 /// Why something could not be fetched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchProblem {
@@ -76,7 +93,9 @@ pub async fn download<R: Runtime>(
 }
 
 // The functions below take the URLs so that the tests can use a local server. They are
-// private: the rest of the launcher can reach only the URLs that `ManagedApp` builds.
+// private: the rest of the launcher can fetch the information only from the URLs that
+// `ManagedApp` builds. The URL of the file comes from that information (`latest.json`), so
+// the file is trusted only by its signature, and its URL too must pass `https_only`.
 
 async fn latest_from<R: Runtime>(
     app: &AppHandle<R>,
@@ -114,7 +133,9 @@ async fn versions_from<R: Runtime>(
                 Ok((_, announced)) if announced == version => true,
                 // `download` would refuse it. It may be put right later.
                 Ok(_) => continue,
-                // Not found, or not readable as update information: nothing certain.
+                // Nothing certain: the plugin gives `ReleaseNotFound` for every status that
+                // is not a success (404, but also 429 and 5xx), and the information may not
+                // be readable.
                 Err(Error::ReleaseNotFound | Error::Serialization(_) | Error::Semver(_)) => {
                     continue;
                 }
@@ -172,6 +193,9 @@ async fn check<R: Runtime>(
         .updater_builder()
         .endpoints(vec![url])?
         .pubkey(pubkey)
+        // The plugin uses the headers and the client settings for the file too.
+        .header(reqwest::header::USER_AGENT, USER_AGENT)?
+        .configure_client(|client| client.https_only(https_only()))
         .version_comparator(|_, _| true)
         .timeout(CHECK_TIMEOUT)
         .build()?
@@ -193,6 +217,7 @@ async fn release_list(url: Url) -> Result<Vec<GithubRelease>, reqwest::Error> {
     }
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .https_only(https_only())
         .timeout(CHECK_TIMEOUT)
         .build()?
         .get(url)
@@ -238,6 +263,8 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
     use tauri::async_runtime::block_on;
     use tauri::test::{MockRuntime, mock_builder};
 
@@ -429,6 +456,53 @@ mod tests {
         assert_send(download(app, managed, &Version::new(0, 1, 0), |_, _| {}));
     }
 
+    /// Verifies a fixture without the updater, which refuses it for having no version.
+    fn verifies(file: &[u8], signature: &str) -> Result<String, minisign_verify::Error> {
+        let text = |encoded: &str| {
+            String::from_utf8(STANDARD.decode(encoded.trim()).expect("base64")).expect("UTF-8")
+        };
+        let key = minisign_verify::PublicKey::decode(&text(PUBKEY))?;
+        let signature = minisign_verify::Signature::decode(&text(signature))?;
+        key.verify(file, &signature, true)?;
+        Ok(signature.trusted_comment().to_string())
+    }
+
+    #[test]
+    fn every_request_is_named_app_launcher() {
+        let server = Server::start();
+        let url = server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
+
+        assert!(fetch(PUBKEY, url, "0.2.0").is_ok());
+
+        assert_eq!(server.paths(), ["/0.2.0.json", "/0.2.0.bin"]);
+        for head in server.requests.lock().unwrap().iter() {
+            let head = head.to_lowercase();
+            assert!(head.contains("user-agent: app-launcher\r\n"), "{head}");
+        }
+    }
+
+    #[test]
+    fn http_is_refused_where_only_https_is_allowed() {
+        let answer = |answers: &[bool]| HTTPS_ONLY_ANSWERS.set(answers.iter().copied().collect());
+        let server = Server::start();
+        let url = server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
+        server.serve("/releases", 200, release_list(&[]));
+
+        answer(&[true]);
+        assert_eq!(look_up(url.clone()), Err(FetchProblem::Unreachable));
+        answer(&[true]);
+        assert_eq!(
+            list(&server, &Mutex::default()),
+            Err(FetchProblem::Unreachable)
+        );
+        assert!(server.paths().is_empty(), "{:?}", server.paths());
+
+        // The information is read, then the file it points to is refused.
+        answer(&[false, true]);
+        assert_eq!(fetch(PUBKEY, url, "0.2.0"), Err(FetchProblem::Unreachable));
+        assert_eq!(server.paths(), ["/0.2.0.json"]);
+    }
+
     #[test]
     fn drafts_and_prereleases_are_left_out() {
         let releases = [
@@ -551,6 +625,13 @@ mod tests {
 
     #[test]
     fn an_old_file_with_a_new_number_is_refused() {
+        // Both fixtures are sound, so they are refused only for their version.
+        let server = Server::start();
+        let url = server.publish("0.1.0", OLD_FILE, OLD_SIGNATURE);
+        assert_eq!(fetch(PUBKEY, url, "0.1.0").as_deref(), Ok(OLD_FILE));
+        let comment = verifies(UNVERSIONED_FILE, UNVERSIONED_SIGNATURE).expect("a good signature");
+        assert!(!comment.contains("version:"), "{comment}");
+
         // Signed as 0.1.0, and signed before signatures carried a version. Only
         // `requireSignedVersion` in `tauri.conf.json` refuses the second one.
         for (file, signature) in [
