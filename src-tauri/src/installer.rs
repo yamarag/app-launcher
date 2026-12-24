@@ -114,7 +114,8 @@ pub fn install<M: Machine>(
             return Ok(Outcome::ChangedMeanwhile);
         }
 
-        // It updated or was started again, unless the installer is the one to close it.
+        // The same version is running again, so it was not really closed. When the installer
+        // is the one to close it, it is expected to be running still.
         if closing == Closing::Closed
             && current
                 .as_ref()
@@ -424,6 +425,14 @@ mod tests {
     }
 
     #[test]
+    fn an_app_older_than_expected_is_left_alone() {
+        let machine = Fake::new([Some(at("0.1.0"))], []);
+
+        assert_eq!(machine.update(Some("0.1.1")), Ok(Outcome::ChangedMeanwhile));
+        assert_eq!(machine.calls(), [prepare(), Call::Wait, Call::Installed]);
+    }
+
+    #[test]
     fn an_app_that_appeared_or_disappeared_is_left_alone() {
         for (from, now) in [(None, Some(at("0.1.0"))), (Some("0.1.0"), None)] {
             let machine = Fake::new([now], []);
@@ -583,6 +592,69 @@ mod tests {
                     open(at("0.1.0")),
                 ]
             )
+        );
+    }
+
+    #[test]
+    fn a_windows_installer_that_changes_nothing_is_a_failure() {
+        let mut machine = Fake::new(
+            [Some(at("0.1.0")), Some(at("0.1.0")), Some(at("0.1.0"))],
+            [true, false],
+        );
+        machine.closing = Closing::ByInstaller;
+
+        assert_eq!(
+            machine.update(Some("0.1.0")),
+            Err(InstallProblem::PlaceFailed)
+        );
+        assert_eq!(
+            machine.calls(),
+            then(
+                until_close(),
+                [
+                    Call::Installed,
+                    place(Some(at("0.1.0"))),
+                    Call::Installed,
+                    Call::IsRunning(at("0.1.0")),
+                    open(at("0.1.0")),
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn a_version_that_changed_before_the_windows_installer_runs_is_kept() {
+        let mut machine = Fake::new([Some(at("0.1.0")), Some(at("0.2.0"))], [true, true]);
+        machine.closing = Closing::ByInstaller;
+
+        assert_eq!(machine.update(Some("0.1.0")), Ok(Outcome::ChangedMeanwhile));
+        assert_eq!(
+            machine.calls(),
+            then(
+                until_close(),
+                [Call::Installed, Call::IsRunning(at("0.2.0"))]
+            )
+        );
+    }
+
+    #[test]
+    fn a_third_version_found_afterwards_is_a_failure() {
+        let machine = Fake::new([Some(at("0.1.0")), Some(at("0.3.0"))], [false]);
+
+        assert_eq!(
+            machine.update(Some("0.1.0")),
+            Err(InstallProblem::PlaceFailed)
+        );
+        assert_eq!(
+            machine.calls(),
+            [
+                prepare(),
+                Call::Wait,
+                Call::Installed,
+                Call::IsRunning(at("0.1.0")),
+                place(Some(at("0.1.0"))),
+                Call::Installed,
+            ]
         );
     }
 
