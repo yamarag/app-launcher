@@ -1,5 +1,6 @@
 pub mod avoided;
 pub mod catalog;
+pub mod installer;
 pub mod releases;
 pub mod status;
 
