@@ -282,7 +282,7 @@ pub fn is_due(last_check: Option<SystemTime>, now: SystemTime) -> bool; // 1時�
 ```ts
 export interface Backend { getState(): Promise<LauncherState>; checkNow(): Promise<void>; installVersion(id: string, version: string): Promise<void>;
   openApp(id: string): Promise<void>; refreshInstalled(): Promise<void>; onStateChanged(cb: (s: LauncherState) => void): () => void }
-export function describe(app: AppState): string;                                  // 状態の文
+export function describe(app: AppState, checking: boolean): string;               // 状態の文
 export function initialVersion(app: AppState): string | null;                     // 選ぶ欄の初め
 export function action(app: AppState, picked: string | null): "install" | "update" | "goBack" | "retry" | null;
 export const ACTION_LABELS = { install: "入れる", update: "更新する", goBack: "この版に戻す", retry: "もう一度" };
@@ -291,6 +291,7 @@ export const ACTION_LABELS = { install: "入れる", update: "更新する", goB
 - [ ] **Step 1: 失敗するテスト** `describe.test.ts`：設計書の「画面」の2つの表の全行を、文・選ぶ欄の初め・ボタンで確かめる。加えて
   - `NewerThanLatest` →「0.2.0 が入っています。公開されている最新は 0.1.1」、初めは 0.2.0
   - `Unknown` で入っている →「0.1.1 が入っています。最新の版を確かめられませんでした」、入っていない →「最新の版を確かめられませんでした」
+  - `Unknown` で確かめている途中（`checking`）は、同じ文の後ろが「最新の版を確かめています…」になる
   - 0.9.0 が入っていて 0.10.0 を選ぶと `update`（文字の順で比べない）
   - 失敗の後に別の版を選ぶと、`retry` ではなく、その版に合うボタンになる
 - [ ] **Step 2: 失敗するテスト** `App.test.tsx`（`fakeBackend` で）
