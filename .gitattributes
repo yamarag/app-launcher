@@ -1,0 +1,2 @@
+# Signed test files: their bytes must be the same on every OS.
+src-tauri/tests/fixtures/** -text

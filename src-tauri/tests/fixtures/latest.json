@@ -1,0 +1,13 @@
+{
+  "version": "{{version}}",
+  "notes": "A test release.",
+  "pub_date": "2026-12-01T00:00:00Z",
+  "platforms": {
+    "darwin-x86_64": { "url": "{{url}}", "signature": "{{signature}}" },
+    "darwin-aarch64": { "url": "{{url}}", "signature": "{{signature}}" },
+    "windows-x86_64": { "url": "{{url}}", "signature": "{{signature}}" },
+    "windows-aarch64": { "url": "{{url}}", "signature": "{{signature}}" },
+    "linux-x86_64": { "url": "{{url}}", "signature": "{{signature}}" },
+    "linux-aarch64": { "url": "{{url}}", "signature": "{{signature}}" }
+  }
+}

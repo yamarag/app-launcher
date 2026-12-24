@@ -1,8 +1,15 @@
 pub mod avoided;
 pub mod catalog;
+pub mod releases;
 pub mod status;
 
-use tauri::Manager;
+use tauri::{Manager, Runtime};
+
+/// What `tauri.conf.json` says, for the app and for its tests.
+/// `generate_context!` can appear only once in a crate.
+fn context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -17,6 +24,6 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running tauri application");
 }

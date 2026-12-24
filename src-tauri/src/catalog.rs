@@ -115,8 +115,10 @@ mod tests {
         for app in CATALOG {
             let text = STANDARD.decode(app.pubkey).expect("base64");
             let text = String::from_utf8(text).expect("UTF-8");
-            let key = text.lines().nth(1).expect("a second line");
-            assert!(key.starts_with("RW"), "{}: {key}", app.id);
+            // Parsing it also catches a key that is cut short.
+            if let Err(error) = minisign_verify::PublicKey::decode(&text) {
+                panic!("{}: {error}", app.id);
+            }
             assert!(ids.insert(app.id), "{} appears twice", app.id);
         }
     }
