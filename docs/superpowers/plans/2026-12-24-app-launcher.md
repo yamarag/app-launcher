@@ -169,6 +169,7 @@ fn fetch_problem(error: &tauri_plugin_updater::Error) -> FetchProblem;
 pub struct Installed { pub version: Version, pub path: PathBuf } // Mac は .app、Windows は実行ファイル
 pub enum InstallProblem { CloseFailed, NotAllowed, PlaceFailed } // NotAllowed は macOS に止められたとき
 pub enum Outcome { Placed, ChangedMeanwhile }
+pub enum Closing { Closed, ByInstaller, Refused } // ByInstaller は、入れ替えるときにインストーラーが閉じる
 pub trait Machine: Send + Sync {
     type Prepared: Send;
     fn installed(&self, app: &ManagedApp) -> Option<Installed>;
@@ -176,8 +177,8 @@ pub trait Machine: Send + Sync {
     /// アプリ側のインストーラーが動いていれば待つ。待ちきれなければ false。Mac はいつも true
     fn wait_for_other_installer(&self, app: &ManagedApp) -> bool;
     fn is_running(&self, installed: &Installed) -> bool;
-    /// 終了を頼んで待つ。Windows はインストーラーが閉じるので、何もせずに true
-    fn close(&self, installed: &Installed) -> bool;
+    /// Mac は終了を頼んで待つ。Windows は何もせずに ByInstaller
+    fn close(&self, installed: &Installed) -> Closing;
     fn place(&self, app: &ManagedApp, installed: Option<&Installed>, prepared: Self::Prepared) -> Result<(), InstallProblem>;
     fn open(&self, installed: &Installed, in_background: bool) -> io::Result<()>;
 }
@@ -193,7 +194,9 @@ pub fn install<M: Machine>(machine: &M, app: &ManagedApp, from: Option<&Version>
   - `an_app_that_updated_itself_is_left_alone`：`from` が 0.1.1 で、読むと 0.2.0 → `ChangedMeanwhile`、`close` も `place` も呼ばない
   - `an_update_that_finished_while_closing_is_kept`：`close` の後に読むと 0.2.0 で、動いていない → `place` を呼ばず、`open` して `ChangedMeanwhile`
   - `an_app_that_comes_back_is_not_replaced`：`close` の後、版は同じでまた動いている → `CloseFailed`、`place` を呼ばない
-  - `an_app_that_does_not_close_is_left_alone`：`close` が false → `CloseFailed`、`place` を呼ばない
+  - `an_app_that_does_not_close_is_left_alone`：`close` が `Refused` → `CloseFailed`、`place` を呼ばない
+  - `an_app_its_installer_closes_is_replaced_while_running`：`close` が `ByInstaller` で、まだ動いている → 版だけを読み直して `place` に進み、`open` して `Placed`
+  - `an_app_that_is_still_running_is_not_opened_twice`：`ByInstaller` で `place` が失敗し、アプリは動いたまま → `PlaceFailed`、`open` を呼ばない
   - `an_installer_that_changes_nothing_is_a_failure`：`place` は成功、読むと 0.1.1 のまま → `PlaceFailed`、動いていなければ `open` する
   - `a_failed_replacement_opens_the_app_again`：`place` が `PlaceFailed` と `NotAllowed` のどちらで失敗しても、その理由を返し、`open` する
   - `another_installer_that_never_ends_stops_here`：`wait` が false → `PlaceFailed`、`close` を呼ばない
