@@ -7,7 +7,7 @@
 いまは設計の段階で、まだ動くものはない。
 
 - 設計書：[docs/superpowers/specs/2026-11-30-app-launcher-design.md](docs/superpowers/specs/2026-11-30-app-launcher-design.md)（中身の正本）
-- 実装計画：`docs/superpowers/plans/`
+- 実装計画：[docs/superpowers/plans/2026-12-24-app-launcher.md](docs/superpowers/plans/2026-12-24-app-launcher.md)（本体。リリースとランチャー自身の更新は、共通のワークフローができてから別に書く）
 
 | 場所                       | 中身                                                                                                                               |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
