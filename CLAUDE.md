@@ -1,6 +1,6 @@
 # AIエージェント向けの案内
 
-画面の技術、Tauri、データの置き場所（Supabase など）、中継役（Cloudflare Workers など）は、このアプリの最初の設計で選んで足す。足したら、このファイル（この段落、テストの表、技術ごとの節）を直す。手順は `README.md` の「雛形から作った後にやること」。
+画面は Tauri v2（中の処理は Rust、`src-tauri/`）と React・TypeScript・Vite・Tailwind CSS 4（`src/`）。データの置き場所（Supabase など）や中継役（Cloudflare Workers など）は使っていない。足すときは、このファイル（この段落、テストの表、技術ごとの節）を直す。
 
 公開リポジトリなので、接続情報や秘密情報は入れない。持ち主のパスワードを代わりに入力しない。
 
@@ -18,13 +18,14 @@
 - テストは必ず `bun run test` で走らせる（1回だけなら `bun run test --run`）。`bun test` はBun内蔵の別のテストランナーが動くので使わない
 - CIは `.github/workflows/ci.yml` から shared-workflows の共通ワークフローを正確なバージョン（`@v1.1.1` など）で呼ぶ。`package.json` の `lint`・`typecheck`・`test`・`build` はCIが使うので、名前を変えたり消したりしない。Supabase や中継役を足したら、そのジョブが使うスクリプト（`test:integration`、中継役のフォルダの `typecheck`・`test`）も同じ扱い（呼ぶ側の約束は shared-workflows の README）
 
-| 種類                                             | コマンド             |
-| ------------------------------------------------ | -------------------- |
-| 単体（フック・スクリプト。画面を足したら画面も） | `bun run test --run` |
+| 種類                             | コマンド                                                       |
+| -------------------------------- | -------------------------------------------------------------- |
+| 単体（画面・フック・スクリプト） | `bun run test --run`                                           |
+| Rust                             | `mise exec -- cargo test --manifest-path src-tauri/Cargo.toml` |
 
 技術を足したら、その種類のテスト（結合、データベース、中継役、Rust など）の行を足す。書き方は game-collection の `CLAUDE.md` が見本。
 
-ほかに `bun run lint`、`bun run typecheck`、`bun run format` がある。
+ほかに `bun run lint`、`bun run typecheck`、`bun run format` がある。Rust は `mise exec -- cargo fmt --manifest-path src-tauri/Cargo.toml --check` と `mise exec -- cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` も通す。アプリは `bun run tauri dev` で起動する。
 
 ## worktree
 
