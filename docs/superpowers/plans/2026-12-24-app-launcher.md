@@ -229,9 +229,9 @@ pub fn install<M: Machine>(machine: &M, app: &ManagedApp, from: Option<&Version>
   - `knows_the_apps_own_installer`：`ディスプレイ切り替え-0.2.0-installer.exe` は当たり、`display-control_0.2.0_x64-setup.exe` と `別のアプリ-0.2.0-installer.exe` は外れ
 - [ ] **Step 4: 実装する（Windows）**
   - `installed`：`winreg` で設計書の登録を読み、実行ファイルの `VS_FIXEDFILEINFO`（`GetFileVersionInfoW`・`VerQueryValueW`）の先頭3つを版にする
-  - `prepare`：一時フォルダに `setup.exe` として書く。`place`：`std::process::Command` で動かし、0.2秒ごとに終わりを見て5分で諦める（諦めても、インストーラーは止めない）。終わりの番号が 0 でなければ `PlaceFailed`
-  - `open`：実行ファイルを、そのフォルダを作業フォルダにして動かす。待たない
-- [ ] **Step 5: 本物の試験** `tests/real_install.rs`：環境変数 `GITHUB_ACTIONS` が `true` でなければ、何もせずに終わる。公開されている display-control を使い、署名の確かめは Task 3 に任せて、`reqwest` で取得する
+  - `prepare`：一時フォルダに `<表示名>-<版>-installer.exe` として書く（時間切れの後にもう一度押したとき、残っているインストーラーを `wait_for_other_installer` が待てるように、アプリ自身の更新と同じ形の名前にする）。`place`：`std::process::Command` で動かし、0.2秒ごとに終わりを見て5分で諦める（諦めても、インストーラーは止めない）。終わりの番号が 0 でなければ `PlaceFailed`
+  - `open`：実行ファイルを、そのフォルダを作業フォルダにして動かす。待たない。そのアプリのインストーラーがまだ動いていれば、開かずにエラーを返す（入れ替えの途中のファイルを開かない）
+- [ ] **Step 5: 本物の試験** `tests/real_install.rs`：環境変数 `GITHUB_ACTIONS` が `true` でなければ、何もせずに終わる。公開されている display-control を使い、取得と署名の確かめは Task 3 の `releases::download` で行う
   - Mac：0.1.1 を入れる → 開く → 0.2.0 にする（動いているので閉じて開き直す）→ 0.1.1 に戻す。それぞれ `installed` の版と、`is_running` が期待どおり
   - Windows：0.2.0 を入れる → 開く → もう一度 0.2.0 を `place` する（`/S /UPDATE`）→ 版が 0.2.0 のまま、閉じられている
 - [ ] **Step 6: Windows で更新と、前の版へ戻す試験** `ci.yml` の `windows-installer` のジョブ（手で動かしたときだけ）に足す。`bun run tauri build --bundles nsis --config <JSON>` で、`productName` が `AppLauncherTest`、識別名が `io.github.yamarag.app-launcher.test`、版が `0.0.1` と `0.0.2` の2つを作り、場所を環境変数 `TEST_INSTALLERS` で `real_install.rs` に渡す。0.0.1 を入れる → 開く → 0.0.2 にする → 0.0.1 に戻す。それぞれ版が合い、`installer::install` が開き直している。環境変数がなければ、この試験は何もしない
