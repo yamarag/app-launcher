@@ -26,7 +26,7 @@
 - 時間の上限：確認30秒、取得10分、Mac の終了待ち10秒、Windows のほかのインストーラー待ち60秒、Windows のインストーラー5分
 - Mac では強制終了しない。閉じられなければ何も変えずに止める
 - 入れた後は、必ず入っている版を読み直して確かめる
-- 識別名 `io.github.yamarag.app-launcher`、`productName` は `ランチャー`、版の番号は `src-tauri/Cargo.toml` だけに書く（`0.1.0`）
+- 識別名 `io.github.yamarag.app-launcher`、`productName` は `AppLauncher`。画面に出す名前も同じ、版の番号は `src-tauri/Cargo.toml` だけに書く（`0.1.0`）
 - 文言・色・書体は設計書の「画面」のとおり。画面の文言は日本語。色はテーマの値で持つ
 - 通信に使う名前（User-Agent）は `app-launcher`。持ち主の名前やアドレスを入れない
 - 先にテストを書く。画面は `bun run test --run`、Rust は `mise exec -- cargo test --manifest-path src-tauri/Cargo.toml`
@@ -64,7 +64,7 @@
 - [ ] **Step 1:** 設定ファイルを display-control にそろえる：`tsconfig*.json`、`vite.config.ts`、`vitest.config.ts`、`eslint.config.js`、`package.json` のスクリプト（`dev`・`build`・`typecheck`・`tauri`）と依存。`@fontsource/*` は `@fontsource/biz-udpgothic` だけ、`cn` は入れない。`mise.toml` に `rust = { version = "1.100.1", components = "rustfmt,clippy" }`
 - [ ] **Step 2: 失敗するテスト** `src/App.test.tsx`：`render(<App />)` で `screen.getByRole("main")` がある → `bun run test --run src/App.test.tsx` が落ちる
 - [ ] **Step 3:** 一時フォルダの `bun create tauri-app`（React・TypeScript・Bun）から `src-tauri/` を取り込み、次に直す
-  - `tauri.conf.json`：`productName`・`identifier`・`build` は上の制約と display-control のとおり。窓は `{ label: "main", title: "ランチャー", width: 700, height: 240, resizable: false, center: true }`。`csp`・`devCsp` は display-control と同じ。`bundle` は `targets: "all"`、`macOS.signingIdentity: "-"`、`windows.nsis.languages: ["Japanese"]`。`plugins.updater` は `{ "endpoints": [], "requireSignedVersion": true, "pubkey": "" }`（アプリごとに上書きする。ランチャー自身の鍵は次の計画で入れる）
+  - `tauri.conf.json`：`productName`・`identifier`・`build` は上の制約と display-control のとおり。窓は `{ label: "main", title: "AppLauncher", width: 700, height: 240, resizable: false, center: true }`。`csp`・`devCsp` は display-control と同じ。`bundle` は `targets: "all"`、`macOS.signingIdentity: "-"`、`windows.nsis.languages: ["Japanese"]`。`plugins.updater` は `{ "endpoints": [], "requireSignedVersion": true, "pubkey": "" }`（アプリごとに上書きする。ランチャー自身の鍵は次の計画で入れる）
   - `Cargo.toml`：`version = "0.1.0"`、`edition = "2024"`。依存は `tauri` 2.13、`tauri-plugin-updater` 2、`tauri-plugin-single-instance` 2、`serde`、`serde_json`、`semver` 1（`serde`）、`url` 2、`sysinfo` 0.40、`tempfile` 3、`reqwest` 0.13（`default-features = false`、`json`・`rustls-no-provider`）、`rustls` 0.23（`ring`）。Mac だけ `tar` 0.4、`flate2` 1、`plist` 1、`libc`、`objc2-app-kit` 0.3。Windows だけ `winreg` 0.56、`windows-sys` 0.61（`Win32_Storage_FileSystem`）
   - `capabilities/default.json`：窓 `main` に `core:event:allow-listen`、`core:event:allow-unlisten`、`core:window:allow-set-size`
   - `lib.rs`：`single-instance` を最初のプラグインにし、2つ目が開かれたら `main` を `show`・`set_focus` する。続けて `updater`
@@ -231,7 +231,7 @@ pub fn install<M: Machine>(machine: &M, app: &ManagedApp, from: Option<&Version>
 - [ ] **Step 5: 本物の試験** `tests/real_install.rs`：環境変数 `GITHUB_ACTIONS` が `true` でなければ、何もせずに終わる。公開されている display-control を使い、署名の確かめは Task 3 に任せて、`reqwest` で取得する
   - Mac：0.1.1 を入れる → 開く → 0.2.0 にする（動いているので閉じて開き直す）→ 0.1.1 に戻す。それぞれ `installed` の版と、`is_running` が期待どおり
   - Windows：0.2.0 を入れる → 開く → もう一度 0.2.0 を `place` する（`/S /UPDATE`）→ 版が 0.2.0 のまま、閉じられている
-- [ ] **Step 6: Windows で更新と、前の版へ戻す試験** `ci.yml` の `windows-installer` のジョブ（手で動かしたときだけ）に足す。`bun run tauri build --bundles nsis --config <JSON>` で、`productName` が `ランチャー試験用`、識別名が `io.github.yamarag.app-launcher.test`、版が `0.0.1` と `0.0.2` の2つを作り、場所を環境変数 `TEST_INSTALLERS` で `real_install.rs` に渡す。0.0.1 を入れる → 開く → 0.0.2 にする → 0.0.1 に戻す。それぞれ版が合い、`installer::install` が開き直している。環境変数がなければ、この試験は何もしない
+- [ ] **Step 6: Windows で更新と、前の版へ戻す試験** `ci.yml` の `windows-installer` のジョブ（手で動かしたときだけ）に足す。`bun run tauri build --bundles nsis --config <JSON>` で、`productName` が `AppLauncherTest`、識別名が `io.github.yamarag.app-launcher.test`、版が `0.0.1` と `0.0.2` の2つを作り、場所を環境変数 `TEST_INSTALLERS` で `real_install.rs` に渡す。0.0.1 を入れる → 開く → 0.0.2 にする → 0.0.1 に戻す。それぞれ版が合い、`installer::install` が開き直している。環境変数がなければ、この試験は何もしない
 - [ ] **Step 7:** 手元のテストが通るのを確かめ、コミット `feat: install and replace apps on macOS and Windows`。プッシュして、CI の Mac と Windows で本物の試験が**動いて**通ったことを、ログの出力（入れた版）で確かめる。`gh workflow run ci.yml --ref claude/launcher-design` で、Step 6 も通す
 
 ### Task 6: 状態とコマンド

@@ -614,7 +614,7 @@
       };
       const action = (state, label) =>
         label ? `<button class="do ${state === "latest" ? "quiet" : ""}">${label}</button>` : `<span class="do" style="visibility:hidden">更新する</span>`;
-      const foot = `<span class="num">ランチャー 0.1.0 最新です</span><span class="num">15:20 に確かめました</span><button>今すぐ確かめる</button>`;
+      const foot = `<span class="num">AppLauncher 0.1.0 最新です</span><span class="num">15:20 に確かめました</span><button>今すぐ確かめる</button>`;
 
       function draw() {
         const { theme, count, state } = Object.fromEntries(new FormData(document.forms[0]));

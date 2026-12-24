@@ -1,6 +1,6 @@
 # app-launcher
 
-自作アプリをまとめて入れて、最新に保つランチャー（Mac・Windows）。一覧で「入っているか、今の版、最新の版」を見て、入れる・更新する・開くができる。
+アプリの名前は AppLauncher。自作アプリをまとめて入れて、最新に保つランチャー（Mac・Windows）。一覧で「入っているか、今の版、最新の版」を見て、入れる・更新する・開くができる。
 
 各アプリは、ランチャーがなくても入れられて、自分で更新もできる。ランチャーは、各アプリが GitHub Releases に置いている更新情報（`latest.json`）を読むだけで、各アプリはランチャーのことを知らない。最初の管理対象は [display-control](https://github.com/yamarag/display-control)。
 
