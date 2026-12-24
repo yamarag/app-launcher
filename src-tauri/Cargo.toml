@@ -12,6 +12,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[dev-dependencies]
+# Decoding the public keys in a test.
+base64 = "0.23"
+
 [dependencies]
 tauri = { version = "2.13", features = [] }
 tauri-plugin-single-instance = "2"
