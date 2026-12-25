@@ -41,6 +41,6 @@
 
 @layer base {
   body {
-    @apply bg-bg font-sans text-ink;
+    @apply bg-bg font-sans text-[15px] leading-[1.6] text-ink;
   }
 }

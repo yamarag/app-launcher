@@ -1,3 +1,44 @@
-export default function App() {
-  return <main />;
+import AppRow from "@/components/AppRow";
+import Footer from "@/components/Footer";
+import { tauriBackend, type Backend } from "@/lib/backend";
+import { useLauncher } from "@/lib/useLauncher";
+
+export default function App({ backend = tauriBackend }: { backend?: Backend }) {
+  const { state, picks, receivedAt, pick } = useLauncher(backend);
+  const busy = state?.apps.some((app) => app.job !== null) ?? false;
+
+  return (
+    <>
+      <main>
+        <h1 className="sr-only">AppLauncher</h1>
+        <ul className="px-[26px]">
+          {state?.apps.map((app) => (
+            <AppRow
+              key={app.id}
+              app={app}
+              checking={state.checking}
+              busy={busy}
+              picked={picks[app.id]}
+              onPick={(version) => pick(app.id, version)}
+              onInstall={(version) => {
+                // 入れている間、欄にはこの版を出し続ける
+                pick(app.id, version);
+                backend.installVersion(app.id, version).catch(console.error);
+              }}
+              onOpen={() => void backend.openApp(app.id).catch(console.error)}
+            />
+          ))}
+        </ul>
+      </main>
+      {state && (
+        <Footer
+          version={state.version}
+          checkedAt={state.checkedAt}
+          checking={state.checking}
+          now={receivedAt}
+          onCheck={() => void backend.checkNow().catch(console.error)}
+        />
+      )}
+    </>
+  );
 }
