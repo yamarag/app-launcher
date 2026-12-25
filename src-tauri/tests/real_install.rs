@@ -95,7 +95,7 @@ impl<'a> Trial<'a> {
     fn install(&self, from: Option<&str>, to: &str, package: &[u8]) {
         let from = from.map(version);
         let start = Instant::now();
-        let outcome = installer::install(
+        let report = installer::install(
             &self.machine,
             self.app,
             from.as_ref(),
@@ -103,10 +103,11 @@ impl<'a> Trial<'a> {
             package,
         );
         say(&format!(
-            "asked for {to}: {outcome:?} after {:.1?}",
+            "asked for {to}: {report:?} after {:.1?}",
             start.elapsed()
         ));
-        assert_eq!(outcome, Ok(Outcome::Placed));
+        assert_eq!(report.result, Ok(Outcome::Placed));
+        assert!(!report.left_closed);
     }
 
     /// Waits for the app to appear and sees that it stays, so that the next step meets an
