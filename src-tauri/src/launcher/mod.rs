@@ -177,7 +177,7 @@ impl<S: Source, M: Machine> Launcher<S, M> {
             self.change(|book| book.installed_read(app.id, version));
             installed
         };
-        // The app may have reached the avoided version.
+        // The app may have reached the avoided version, or an older one may have arrived late.
         self.save_avoided();
         installed
     }
@@ -777,6 +777,24 @@ mod tests {
         trial.launcher.refresh_installed();
         assert_eq!(trial.app().situation, Situation::Latest);
         assert_eq!(trial.saved(), None);
+    }
+
+    #[test]
+    fn the_avoided_version_is_saved_when_the_older_one_arrives_late() {
+        let trial = Trial::new(Some("0.2.0"))
+            .on_place(|| Err(InstallProblem::PlaceFailed))
+            .checked();
+        trial.install("0.1.1");
+        assert_eq!(trial.app().problem, Some(Problem::PlaceFailed));
+        assert_eq!(trial.saved(), None);
+
+        // The installer outlived its limit.
+        *lock(&trial.launcher.machine.installed) = Some(version("0.1.1"));
+        trial.launcher.refresh_installed();
+
+        assert_eq!(trial.app().problem, None);
+        assert_eq!(trial.app().situation, Situation::HeldBack);
+        assert_eq!(trial.saved(), Some(version("0.2.0")));
     }
 
     #[test]

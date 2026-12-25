@@ -114,8 +114,15 @@ struct App {
     list: Option<Vec<Version>>,
     list_failed: bool,
     avoided: Option<Version>,
-    /// With the version whose install failed.
-    problem: Option<(Problem, Option<Version>)>,
+    /// With the install that failed, if it was one.
+    problem: Option<(Problem, Option<Tried>)>,
+}
+
+/// An install that failed. Its version may still arrive: an installer can outlive its limit.
+struct Tried {
+    version: Version,
+    /// The latest version when the button was pressed.
+    latest: Latest,
 }
 
 /// The check that is running, and the apps it has got an answer for.
@@ -186,7 +193,7 @@ impl Book {
             tried: app
                 .problem
                 .as_ref()
-                .and_then(|(_, tried)| tried.as_ref().map(Version::to_string)),
+                .and_then(|(_, tried)| tried.as_ref().map(|tried| tried.version.to_string())),
         }
     }
 
@@ -204,11 +211,15 @@ impl Book {
         if installed.is_some() && installed >= app.avoided {
             app.avoided = None;
         }
-        // The version arrived after all, so there is nothing to try again.
-        if installed.is_some() && matches!(&app.problem, Some((_, tried)) if *tried == installed) {
-            app.problem = None;
-        }
         app.installed = installed;
+        // The version arrived after all, so there is nothing to try again.
+        if let Some((_, Some(tried))) = &app.problem
+            && app.installed.as_ref() == Some(&tried.version)
+        {
+            let latest = tried.latest.clone();
+            app.problem = None;
+            app.avoid_if_older(latest);
+        }
     }
 
     /// `false` when no check should run now. One that is asked for while another runs only
@@ -323,15 +334,15 @@ impl Book {
         let arrived = app.installed.as_ref() == Some(&install.version);
         match result {
             // What is installed counts, not how it got there: an installer can outlive its
-            // limit and still finish.
-            Err(problem) if !arrived => app.problem = Some((problem, Some(install.version))),
-            Ok(Outcome::Placed) | Err(_) => {
-                if let (Some(installed), Latest::Known(latest)) = (&app.installed, install.latest)
-                    && *installed < latest
-                {
-                    app.avoided = Some(latest);
-                }
+            // limit and still finish. If it finishes later, `installed_read` sees it.
+            Err(problem) if !arrived => {
+                let tried = Tried {
+                    version: install.version,
+                    latest: install.latest,
+                };
+                app.problem = Some((problem, Some(tried)));
             }
+            Ok(Outcome::Placed) | Err(_) => app.avoid_if_older(install.latest),
             Ok(Outcome::ChangedMeanwhile) => {}
         }
     }
@@ -393,6 +404,15 @@ impl Book {
 }
 
 impl App {
+    /// After an install. `latest` is what was the latest version when it began.
+    fn avoid_if_older(&mut self, latest: Latest) {
+        if let (Some(installed), Latest::Known(latest)) = (&self.installed, latest)
+            && *installed < latest
+        {
+            self.avoided = Some(latest);
+        }
+    }
+
     fn latest_version(&self) -> Option<&Version> {
         match &self.latest {
             Latest::Known(version) => Some(version),
@@ -716,6 +736,38 @@ mod tests {
         book.installed_read("one", Some(version("0.2.0")));
         assert_eq!(one(&book).problem, None);
         assert_eq!(one(&book).tried, None);
+    }
+
+    #[test]
+    fn an_older_version_that_arrives_late_avoids_the_latest() {
+        let mut book = book_with(Some("0.2.0"));
+        fail(&mut book, "0.1.1", Problem::PlaceFailed);
+        // What counts is the latest version when the install began.
+        let list = ["0.3.0", "0.2.0", "0.1.1"];
+        check(&mut book, false, Some("0.3.0"), Some(&list));
+
+        // Another version is not the one that was asked for.
+        book.installed_read("one", Some(version("0.1.0")));
+        assert_eq!(book.avoided("one"), None);
+        assert_eq!(one(&book).problem, Some(Problem::PlaceFailed));
+        assert_eq!(one(&book).tried.as_deref(), Some("0.1.1"));
+
+        book.installed_read("one", Some(version("0.1.1")));
+        assert_eq!(book.avoided("one"), Some(&version("0.2.0")));
+        assert_eq!(one(&book).problem, None);
+        assert_eq!(one(&book).tried, None);
+    }
+
+    #[test]
+    fn the_latest_version_that_arrives_late_avoids_nothing() {
+        let mut book = book_with(Some("0.1.1"));
+        fail(&mut book, "0.2.0", Problem::PlaceFailed);
+
+        book.installed_read("one", Some(version("0.2.0")));
+
+        assert_eq!(book.avoided("one"), None);
+        assert_eq!(one(&book).problem, None);
+        assert_eq!(one(&book).situation, Situation::Latest);
     }
 
     #[test]
