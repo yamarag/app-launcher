@@ -31,7 +31,7 @@
 
 `src-tauri/tests/real_install.rs` は、実物のアプリを入れ、閉じ、入れ替える。CI でだけ走らせる。入っているアプリを置き換えるため、使い捨ての PC が要る。
 
-- 走るのは、環境変数 `GITHUB_ACTIONS` がちょうど `true` のときだけ。それ以外では何もせずに終わる。手元の PC でこの変数を設定しない
+- 走るのは、環境変数 `GITHUB_ACTIONS` がちょうど `true` で、`RUNNER_ENVIRONMENT` がちょうど `github-hosted` のときだけ（自分で用意したランナーは使い捨てではないので、走らせない）。それ以外では、飛ばしたことをログに出し、何もせずに終わる。手元の PC でこれらの変数を設定しない
 - プッシュで動く CI の `rust` は、Mac では display-control を入れ、更新し、戻す。Windows では入れて、動いている上からもう一度入れる
 - `gh workflow run ci.yml --ref <ブランチ>` で手で動かすと、`windows-installer` のジョブが加わる。Windows のインストーラーを作り、ランチャーを別の名前と2つの版でビルドした試験用のアプリで、更新と前の版へ戻すことを試す
 

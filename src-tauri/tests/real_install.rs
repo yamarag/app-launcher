@@ -1,7 +1,8 @@
-//! Installs, closes and opens real apps. Only GitHub Actions does that, because its computers
-//! are thrown away afterwards: anywhere else the test ends before it touches anything.
+//! Installs, closes and opens real apps. That happens only on the computers that GitHub itself
+//! runs for GitHub Actions, because they are thrown away afterwards: anywhere else, also on a
+//! self-hosted runner, the test says so and ends before it touches anything.
 //!
-//! There is one test for each system, so that nothing happens at the same time.
+//! Only one test for each system touches apps, so that nothing happens at the same time.
 
 #![cfg(any(target_os = "macos", target_os = "windows"))]
 
@@ -21,8 +22,20 @@ const APPEAR_LIMIT: Duration = Duration::from_secs(60);
 const START_TIME: Duration = Duration::from_secs(5);
 const INTERVAL: Duration = Duration::from_millis(100);
 
-fn is_thrown_away() -> bool {
-    std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+/// `variable` reads an environment variable. `GITHUB_ACTIONS` is also set on self-hosted
+/// runners, which stay.
+fn is_thrown_away(variable: impl Fn(&str) -> Option<String>) -> bool {
+    variable("GITHUB_ACTIONS").as_deref() == Some("true")
+        && variable("RUNNER_ENVIRONMENT").as_deref() == Some("github-hosted")
+}
+
+/// Whether the real apps may be touched here. Says so when not.
+fn may_run() -> bool {
+    let may_run = is_thrown_away(|name| std::env::var(name).ok());
+    if !may_run {
+        say("skipped, nothing is touched: not a computer that GitHub throws away");
+    }
+    may_run
 }
 
 /// Written to the stream itself: the test runner hides what `println!` prints when a test
@@ -135,10 +148,38 @@ impl<'a> Trial<'a> {
     }
 }
 
+/// Touches nothing.
+#[test]
+fn only_a_computer_of_github_is_thrown_away() {
+    for (actions, runner, thrown_away) in [
+        (Some("true"), Some("github-hosted"), true),
+        (Some("true"), Some("self-hosted"), false),
+        (Some("true"), Some("GitHub-hosted"), false),
+        (Some("true"), None, false),
+        (Some("1"), Some("github-hosted"), false),
+        (None, Some("github-hosted"), false),
+        (None, None, false),
+    ] {
+        let variable = |name: &str| {
+            let value = match name {
+                "GITHUB_ACTIONS" => actions,
+                "RUNNER_ENVIRONMENT" => runner,
+                _ => None,
+            };
+            value.map(str::to_string)
+        };
+        assert_eq!(
+            is_thrown_away(variable),
+            thrown_away,
+            "{actions:?} {runner:?}"
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_published_app_is_installed_updated_and_rolled_back() {
-    if !is_thrown_away() {
+    if !may_run() {
         return;
     }
     let app = catalog::find("display-control").unwrap();
@@ -151,7 +192,7 @@ fn a_published_app_is_installed_updated_and_rolled_back() {
 #[cfg(target_os = "windows")]
 #[test]
 fn real_apps_are_installed_and_replaced() {
-    if !is_thrown_away() {
+    if !may_run() {
         return;
     }
     a_published_app_is_installed_twice();
