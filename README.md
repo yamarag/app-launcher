@@ -4,10 +4,10 @@
 
 各アプリは、ランチャーがなくても入れられて、自分で更新もできる。ランチャーは、各アプリが GitHub Releases に置いている更新情報（`latest.json`）を読むだけで、各アプリはランチャーのことを知らない。最初の管理対象は [display-control](https://github.com/yamarag/display-control)。
 
-アプリの本体は動く。リリースはまだない。リリースとランチャー自身の更新は、[shared-workflows](https://github.com/yamarag/shared-workflows) の共通のワークフローを使って、別の計画で作る。
+最初のリリース（`v0.1.0`）はまだ出していない。出すまでは、自分でビルドして使う。
 
 - 設計書：[docs/superpowers/specs/2026-11-30-app-launcher-design.md](docs/superpowers/specs/2026-11-30-app-launcher-design.md)（中身の正本）
-- 実装計画：[docs/superpowers/plans/2026-12-24-app-launcher.md](docs/superpowers/plans/2026-12-24-app-launcher.md)（本体。リリースとランチャー自身の更新は、共通のワークフローができてから別に書く）
+- 実装計画：[docs/superpowers/plans/2026-12-24-app-launcher.md](docs/superpowers/plans/2026-12-24-app-launcher.md)（本体）、[docs/superpowers/plans/2026-12-25-release-and-self-update.md](docs/superpowers/plans/2026-12-25-release-and-self-update.md)（リリースとランチャー自身の更新）
 
 ## 使い方
 
@@ -39,9 +39,34 @@
 
 アンインストールはしない。
 
+## ランチャー自身の更新
+
+ランチャーの新しい版は、いちばん下の行に「新しい版」と出る。確かめるのは、アプリの最新の版と同じとき。
+
+- 「更新する」を押すと、取得して署名を確かめ、入れ替えて開き直す。押すまでは何も入れない。Windows では、入れ替えの間、ランチャーが閉じてインストーラーの進み具合が出る
+- アプリを入れている間は始められない。ランチャーを更新している間は、アプリを入れられない
+- Mac で、ランチャーを置いた場所に書く権限がないときは、管理者のパスワードを求められる
+- Windows で途中で失敗すると、ランチャーは閉じたままになる。開き直すか、リリースから入れ直す
+- ランチャーを前の版に戻すボタンはない。戻すときは、[リリース](https://github.com/yamarag/app-launcher/releases)から前の版を取って入れ直す
+
 ## 入れ方
 
-リリースはまだないので、自分でビルドする。「手元で動かす」の準備をしてから、使う OS で次を実行する。mise のほかに、[Tauri の前提のページ](https://v2.tauri.app/start/prerequisites/)にあるものと、Windows では `bash`（Git for Windows に入っているものなど。`bun install` がスクリプトの実行に使う）が要る。
+`v0.1.0` を出すまでは、下の「自分でビルドする」で入れる。
+
+### Mac
+
+1. [最新のリリース](https://github.com/yamarag/app-launcher/releases/latest)から `app-launcher_<版>_universal.app.tar.gz` をダウンロードして開く。Intel と Apple シリコンのどちらも同じファイル
+2. できた AppLauncher を「アプリケーション」に入れる
+3. 「アプリケーション」の中から開く。Apple の正式な署名がないので、最初は止められる。「システム設定」の「プライバシーとセキュリティ」で「このまま開く」を選ぶ
+
+### Windows
+
+1. [最新のリリース](https://github.com/yamarag/app-launcher/releases/latest)から `app-launcher_<版>_x64-setup.exe` をダウンロードして開く
+2. コード署名をしていないので、警告が出ることがある。「詳細情報」から「実行」を選ぶ。管理者の許可は要らない
+
+### 自分でビルドする
+
+「手元で動かす」の準備をしてから、使う OS で次を実行する。mise のほかに、[Tauri の前提のページ](https://v2.tauri.app/start/prerequisites/)にあるものと、Windows では `bash`（Git for Windows に入っているものなど。`bun install` がスクリプトの実行に使う）が要る。
 
 ```bash
 # Mac：src-tauri/target/release/bundle/macos/ にできる AppLauncher.app を「アプリケーション」に入れる
@@ -58,17 +83,18 @@ gh workflow run ci.yml --ref <ブランチ>
 
 ## リポジトリの中身
 
-| 場所                       | 中身                                                                                                                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `CLAUDE.md`、`AGENTS.md`   | AIエージェントへの指示と、Codex（自動レビュー）が読むレビューの観点                                                                                                      |
-| `DESIGN.md`                | デザインの決め方と、このアプリの決まり。画面を作るときに読む                                                                                                             |
-| `.claude/`                 | Claude Code の設定とフック（秘密情報のファイルとロックファイルの編集、`bun test` を止める。編集後に Prettier で整える）                                                  |
-| `.githooks/`、`scripts/`   | コミットの前に gitleaks で秘密情報を調べる git のフック（`bun install` で登録）、worktree の準備（`setup-worktree.sh`）                                                  |
-| `src/`                     | 画面（React・TypeScript・Vite・Tailwind）。テストは隣の `*.test.ts(x)`、開発用の表示は `src/preview/`                                                                    |
-| `src-tauri/`               | Tauri 2 の Rust 側。管理対象の一覧は `src/catalog.rs`、実物のアプリを使う試験は `tests/real_install.rs`                                                                  |
-| `tests/scripts/`           | フックとスクリプトのテスト                                                                                                                                               |
-| `.github/workflows/ci.yml` | [shared-workflows](https://github.com/yamarag/shared-workflows) の `web`・`secrets`・`rust`（Linux・Mac・Windows）を呼ぶ。手で動かすと、Windows 用のインストーラーも作る |
-| `.github/dependabot.yml`   | GitHub Actions（shared-workflows のバージョンを含む）を月1回更新する                                                                                                     |
+| 場所                            | 中身                                                                                                                                                                     |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CLAUDE.md`、`AGENTS.md`        | AIエージェントへの指示と、Codex（自動レビュー）が読むレビューの観点                                                                                                      |
+| `DESIGN.md`                     | デザインの決め方と、このアプリの決まり。画面を作るときに読む                                                                                                             |
+| `.claude/`                      | Claude Code の設定とフック（秘密情報のファイルとロックファイルの編集、`bun test` を止める。編集後に Prettier で整える）                                                  |
+| `.githooks/`、`scripts/`        | コミットの前に gitleaks で秘密情報を調べる git のフック（`bun install` で登録）、worktree の準備（`setup-worktree.sh`）                                                  |
+| `src/`                          | 画面（React・TypeScript・Vite・Tailwind）。テストは隣の `*.test.ts(x)`、開発用の表示は `src/preview/`                                                                    |
+| `src-tauri/`                    | Tauri 2 の Rust 側。管理対象の一覧は `src/catalog.rs`、実物のアプリを使う試験は `tests/real_install.rs`                                                                  |
+| `tests/scripts/`                | フックとスクリプトのテスト                                                                                                                                               |
+| `.github/workflows/ci.yml`      | [shared-workflows](https://github.com/yamarag/shared-workflows) の `web`・`secrets`・`rust`（Linux・Mac・Windows）を呼ぶ。手で動かすと、Windows 用のインストーラーも作る |
+| `.github/workflows/release.yml` | shared-workflows の `release-tauri` を呼ぶ。`v*` のタグでリリースの下書きを作り、それ以外では使い捨ての鍵で練習する                                                      |
+| `.github/dependabot.yml`        | GitHub Actions（shared-workflows のバージョンを含む）を月1回更新する                                                                                                     |
 
 技術を足したら、この表に足す。
 
@@ -109,3 +135,14 @@ mise exec -- cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 実物のアプリを入れて試す試験（`src-tauri/tests/real_install.rs`）は、CI でだけ走る。手元の `cargo test` では、何もせずに終わる。
+
+## リリースを出す
+
+最初に一度だけ、署名の鍵などの準備が要る（[#11](https://github.com/yamarag/app-launcher/issues/11)）。
+
+1. `src-tauri/Cargo.toml` の `version` を上げ、`mise exec -- cargo check --manifest-path src-tauri/Cargo.toml` で `Cargo.lock` も直して、main に入れる。版の番号はここだけにある。最初の版は、今の `0.1.0` のまま出す
+2. main のそのコミットに、同じ番号のタグ（`v0.1.0` など）を付けてプッシュする
+3. CI がビルドと署名をして、GitHub Releases に下書きを作る
+4. 下書きを確かめて公開する。公開すると、入れてあるランチャーに更新が届く
+
+付けたタグは直さない。間違えたら次の番号を出す。

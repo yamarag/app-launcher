@@ -332,3 +332,4 @@ Tauri（`tauri-cli-v2.13.1`）のインストーラーの元になるコード�
 - Codex の自動レビューの設定（[#1](https://github.com/yamarag/app-launcher/issues/1)）
 - Windows の実機での確認（[#3](https://github.com/yamarag/app-launcher/issues/3)）と、Mac での残りの確認（[#4](https://github.com/yamarag/app-launcher/issues/4)）
 - リリースの準備：ランチャー専用の署名の鍵、`release` の環境と Secrets、`v*` のタグの保護（[#11](https://github.com/yamarag/app-launcher/issues/11)）
+- 公開した版どうしの更新の確認（[#16](https://github.com/yamarag/app-launcher/issues/16)）
