@@ -14,8 +14,7 @@ const PAUSE: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unknown;
 
-/// The processes that were started from this executable, not from another one of the same
-/// name.
+/// The processes of this executable, not of another one of the same name.
 pub fn pids_of(exe: &Path) -> Result<Vec<u32>, Unknown> {
     let wanted = comparable(exe);
     let Some(name) = wanted.file_name() else {
@@ -26,13 +25,14 @@ pub fn pids_of(exe: &Path) -> Result<Vec<u32>, Unknown> {
     let running = candidates.filter(|process| {
         process.exe().is_some_and(|exe| {
             // The names are compared first, so that few paths have to be looked up.
-            without_case(exe).file_name() == Some(name) && comparable(exe) == wanted
+            without_case(exe).file_name() == Some(name)
+                && (comparable(exe) == wanted || runs_file(process.pid(), &wanted))
         })
     });
     Ok(running.map(|process| process.pid().as_u32()).collect())
 }
 
-/// Whether a process was started from this executable. `true` when that is unknown.
+/// Whether a process of this executable runs. `true` when that is unknown.
 pub fn may_be_running(exe: &Path) -> bool {
     pids_of(exe) != Ok(Vec::new())
 }
@@ -43,6 +43,63 @@ pub fn is_any_running(name: impl Fn(&str) -> bool) -> Result<bool, Unknown> {
     let system = list(ProcessRefreshKind::nothing())?;
     let mut processes = system.processes().values();
     Ok(processes.any(|process| name(&process.name().to_string_lossy())))
+}
+
+/// Whether the process runs this very file, wherever it was when the process started. On macOS
+/// `sysinfo` gives only the path at that time. It still counts too: an app that has just
+/// updated itself runs from a file that is no longer there.
+#[cfg(target_os = "macos")]
+fn runs_file(pid: Pid, wanted: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(path) = current_path(pid) else {
+        return false;
+    };
+    let (Ok(running), Ok(wanted)) = (path.metadata(), wanted.metadata()) else {
+        return false;
+    };
+    running.ino() == wanted.ino() && (running.dev() == wanted.dev() || is_translocated(&path))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn runs_file(_: Pid, _: &Path) -> bool {
+    false
+}
+
+/// Where the executable of the process is now.
+#[cfg(target_os = "macos")]
+fn current_path(pid: Pid) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let pid = libc::pid_t::try_from(pid.as_u32()).ok()?;
+    let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the pointer is to `path`, which is as long as the call is told.
+    let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    path.truncate(usize::try_from(length).ok()?);
+    (!path.is_empty()).then(|| OsString::from_vec(path).into())
+}
+
+/// Whether macOS shows the app at a temporary place (App Translocation), as it does with one
+/// that was downloaded and not moved in Finder. That place is a volume of its own, in which
+/// the files keep their numbers.
+#[cfg(target_os = "macos")]
+fn is_translocated(path: &Path) -> bool {
+    use std::ffi::{CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: every field is a number or an array of numbers, for which zero is a value.
+    let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` ends with NUL, and both live until the call returns.
+    if unsafe { libc::statfs(path.as_ptr(), &mut volume) } != 0 {
+        return false;
+    }
+    // SAFETY: the system ends the name with NUL.
+    let kind = unsafe { CStr::from_ptr(volume.f_fstypename.as_ptr()) };
+    kind == c"nullfs"
 }
 
 fn list(kind: ProcessRefreshKind) -> Result<System, Unknown> {
