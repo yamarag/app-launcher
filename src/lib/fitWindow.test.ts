@@ -20,23 +20,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** 中身の高さを決める。返す関数で変える */
+function fakeHeight(content: HTMLElement, height: number) {
+  const rect = vi.spyOn(content, "getBoundingClientRect");
+  const set = (next: number) => void rect.mockReturnValue({ height: next } as DOMRect);
+  set(height);
+  return set;
+}
+
+it("高さの端数は切り上げる。足りないと、ページがわずかに送れてしまう", () => {
+  const content = document.createElement("div");
+  fakeHeight(content, 120.39);
+  vi.spyOn(content, "offsetHeight", "get").mockReturnValue(120);
+  vi.spyOn(content, "offsetWidth", "get").mockReturnValue(700);
+  const setSize = vi.fn();
+  fitWindow(content, setSize);
+  expect(setSize).toHaveBeenLastCalledWith(700, 121);
+});
+
 it("中身の大きさが変わるか、窓が前に出るたびに、窓の大きさを合わせる", () => {
   const content = document.createElement("div");
-  const height = vi.spyOn(content, "offsetHeight", "get").mockReturnValue(108);
+  const height = fakeHeight(content, 108);
   vi.spyOn(content, "offsetWidth", "get").mockReturnValue(700);
   const setSize = vi.fn();
   fitWindow(content, setSize);
 
   resized();
   expect(setSize).toHaveBeenLastCalledWith(700, 108);
-  height.mockReturnValue(400);
+  height(400);
   window.dispatchEvent(new Event("focus"));
   expect(setSize).toHaveBeenLastCalledWith(700, 400);
 });
 
 it("中身がまだない間は、窓の大きさを変えない", () => {
   const content = document.createElement("div");
-  vi.spyOn(content, "offsetHeight", "get").mockReturnValue(0);
+  fakeHeight(content, 0);
   const setSize = vi.fn();
   fitWindow(content, setSize);
   resized();
@@ -91,4 +109,52 @@ it("中央に置き直すのは、最初の一度だけ", async () => {
   expect(window.center.mock.invocationCallOrder[0]).toBeGreaterThan(
     window.setSize.mock.invocationCallOrder[0],
   );
+});
+
+it("タイトルバーの高さを読めなければ、足さずに変える", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const window = fakeWindow(151);
+  window.innerSize.mockRejectedValue("no size");
+  const resize = windowSizer(window, { height: 119, scale: 2 });
+  resize(700, 119);
+  resize(700, 260);
+  await flush();
+  expect(sizes(window)).toEqual([
+    [700, 119],
+    [700, 260],
+  ]);
+  expect(error).toHaveBeenCalledExactlyOnceWith("no size");
+});
+
+it("前の変更が済んでから次を始め、最後の大きさが残る", async () => {
+  const window = fakeWindow(119);
+  let finish!: () => void;
+  window.setSize.mockReturnValueOnce(new Promise((done) => (finish = done)));
+  const resize = windowSizer(window, { height: 119, scale: 2 });
+  resize(700, 260);
+  resize(700, 120);
+  await flush();
+  expect(sizes(window)).toEqual([[700, 260]]);
+  finish();
+  await flush();
+  expect(sizes(window)).toEqual([
+    [700, 260],
+    [700, 120],
+  ]);
+});
+
+it("変更に一度失敗しても、次は変える", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const window = fakeWindow(119);
+  window.setSize.mockRejectedValueOnce("no resize");
+  const resize = windowSizer(window, { height: 119, scale: 2 });
+  resize(700, 260);
+  resize(700, 120);
+  await flush();
+  expect(sizes(window)).toEqual([
+    [700, 260],
+    [700, 120],
+  ]);
+  expect(error).toHaveBeenCalledExactlyOnceWith("no resize");
+  expect(window.center).toHaveBeenCalledOnce();
 });

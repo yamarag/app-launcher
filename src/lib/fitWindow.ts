@@ -7,8 +7,10 @@ import { LogicalSize, type PhysicalSize } from "@tauri-apps/api/dpi";
 export function fitWindow(content: HTMLElement, setSize: (width: number, height: number) => void) {
   const fit = () => {
     content.style.setProperty("--screen-height", `${window.screen.availHeight}px`);
+    // `offsetHeight` は端数を切り捨てるので、窓が中身より低くなり、ページがわずかに送れてしまう
+    const height = Math.ceil(content.getBoundingClientRect().height);
     // 状態が届く前は中身がない。窓は設定の大きさのままにする
-    if (content.offsetHeight > 0) setSize(content.offsetWidth, content.offsetHeight);
+    if (height > 0) setSize(content.offsetWidth, height);
   };
   fit();
   new ResizeObserver(fit).observe(content);
@@ -34,15 +36,21 @@ interface SizedWindow {
 export function windowSizer(window: SizedWindow, viewport: { height: number; scale: number }) {
   const titleBar = window
     .innerSize()
-    .then((size) => Math.max(0, Math.round(size.height / viewport.scale) - viewport.height));
-  let first = true;
+    .then((size) => Math.max(0, Math.round(size.height / viewport.scale) - viewport.height))
+    .catch((error) => {
+      console.error(error);
+      return 0;
+    });
+  let centered = false;
+  // 続けて呼ばれても、呼ばれた順に変えて、最後の大きさを残す
+  let last = Promise.resolve();
   return (width: number, height: number) => {
-    const center = first;
-    first = false;
-    void titleBar
-      .then(async (extra) => {
-        await window.setSize(new LogicalSize(width, height + extra));
-        if (center) await window.center();
+    last = last
+      .then(async () => {
+        await window.setSize(new LogicalSize(width, height + (await titleBar)));
+        if (centered) return;
+        centered = true;
+        await window.center();
       })
       .catch(console.error);
   };
