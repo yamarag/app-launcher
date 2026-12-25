@@ -303,8 +303,9 @@ fn open_arguments(app: &Path, in_background: bool) -> Vec<OsString> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::{Read, Write};
     use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
 
     use flate2::Compression;
     use flate2::write::GzEncoder;
@@ -730,21 +731,32 @@ mod tests {
         assert_eq!(quit(&program, QUIT_LIMIT), Closing::Closed);
     }
 
-    #[test]
-    fn a_program_that_does_not_quit_is_not_forced() {
-        let computer = Computer::new();
-        let app = computer.add(USUAL, APP.mac.bundle_id, "0.1.1");
+    /// Starts a copy of the tests as the program of the app. Nothing can ask it to quit,
+    /// because it is not an app. It ends when its input does.
+    fn start(app: &Path) -> Child {
         let program = app.join("Contents/MacOS/program");
         fs::create_dir(program.parent().unwrap()).unwrap();
         fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-        // Not an app, so nothing can ask it to quit. It ends when its input does.
         let mut running = Command::new(&program)
             .args(["--exact", "machine::mac::tests::stands_in_for_an_app"])
             .env(STAND_IN, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        // macOS kills a program whose file is moved while it is still starting.
+        let started = running.stderr.as_mut().unwrap();
+        started.read_exact(&mut [0]).unwrap();
+        running
+    }
+
+    #[test]
+    fn a_program_that_does_not_quit_is_not_forced() {
+        let computer = Computer::new();
+        let app = computer.add(USUAL, APP.mac.bundle_id, "0.1.1");
+        let program = app.join("Contents/MacOS/program");
+        let mut running = start(&app);
         let installed = computer.installed().unwrap();
 
         assert!(computer.machine.is_running(&installed));
@@ -758,10 +770,42 @@ mod tests {
         assert!(!computer.machine.is_running(&installed));
     }
 
-    /// Does nothing unless the test above starts it.
+    #[test]
+    fn an_app_that_was_moved_while_running_is_still_running() {
+        let computer = Computer::new();
+        let app = computer.add(USUAL, APP.mac.bundle_id, "0.1.1");
+        let mut running = start(&app);
+
+        let renamed = computer.path("Renamed.app");
+        fs::rename(&app, &renamed).unwrap();
+        let found = computer.installed().unwrap();
+        let renamed_runs = computer.machine.is_running(&found);
+        // As when the app updates itself: the old program still runs from elsewhere.
+        fs::rename(&renamed, computer.machine.temp.join("old")).unwrap();
+        let new = computer.add(USUAL, APP.mac.bundle_id, "0.2.0");
+        fs::create_dir(new.join("Contents/MacOS")).unwrap();
+        fs::write(new.join("Contents/MacOS/program"), "").unwrap();
+        let replaced_runs = computer.machine.is_running(&computer.installed().unwrap());
+        // A copy that nobody started.
+        let copy = computer.add("Copy.app", APP.mac.bundle_id, "0.1.1");
+        fs::create_dir(copy.join("Contents/MacOS")).unwrap();
+        fs::write(copy.join("Contents/MacOS/program"), "").unwrap();
+        let copy_runs = computer.machine.is_running(&at("0.1.1", copy).unwrap());
+        drop(running.stdin.take());
+        assert!(running.wait().unwrap().success());
+
+        assert_eq!(found.path, renamed);
+        assert!(renamed_runs);
+        assert!(replaced_runs);
+        assert!(!copy_runs);
+        assert!(!computer.machine.is_running(&found));
+    }
+
+    /// Does nothing unless a test above starts it.
     #[test]
     fn stands_in_for_an_app() {
         if std::env::var_os(STAND_IN).is_some() {
+            io::stderr().write_all(b".").unwrap();
             io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
         }
     }
