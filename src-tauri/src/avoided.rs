@@ -161,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_removal_keeps_what_is_on_disk() {
+    fn a_failed_removal_changes_nothing_in_memory() {
         let folder = tempdir().unwrap();
         let path = folder.path().join("settings.json");
         let mut avoided = Avoided::load(path.clone());

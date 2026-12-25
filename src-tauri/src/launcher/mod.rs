@@ -1,7 +1,8 @@
 //! Ties the state to the network, to this computer and to the window: when it checks, how it
 //! installs, and the commands of the window.
 //!
-//! What may take time runs in threads of its own, never in the main thread.
+//! What may take time runs in threads of its own, so that the main thread does not wait. The
+//! only exception is the end of the launcher: `before_exit` waits there on purpose.
 
 use std::collections::BTreeMap;
 use std::io;
