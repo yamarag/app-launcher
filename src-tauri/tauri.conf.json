@@ -39,7 +39,7 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": [],
+      "endpoints": ["https://github.com/yamarag/app-launcher/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
       "pubkey": ""
     }

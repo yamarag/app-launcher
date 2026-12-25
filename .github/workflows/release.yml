@@ -1,0 +1,58 @@
+name: Release
+
+# A version tag makes a draft release. A change to this file, such as a new version of
+# shared-workflows, only rehearses: it builds with a throwaway key and drafts nothing. So does a
+# run started by hand, which is for changes the paths below leave out, such as tauri.conf.json and
+# Cargo.toml.
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    # Not looked at for tags.
+    paths:
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A rehearsal by hand must not take the place of a release that waits.
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: yamarag/shared-workflows/.github/workflows/release-tauri.yml@v1.2.0
+    with:
+      name: app-launcher
+      publish: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+      # One entry for each operating system. See `builds` in release-tauri.yml.
+      builds: |
+        [
+          {
+            "os": "macos-latest",
+            "target": "universal-apple-darwin",
+            "rust-targets": "x86_64-apple-darwin aarch64-apple-darwin",
+            "bundles": "app",
+            "file": "macos/*.app.tar.gz",
+            "suffix": "universal.app.tar.gz",
+            "platforms": "darwin-x86_64,darwin-aarch64"
+          },
+          {
+            "os": "windows-latest",
+            "target": "x86_64-pc-windows-msvc",
+            "rust-targets": "x86_64-pc-windows-msvc",
+            "bundles": "nsis",
+            "file": "nsis/*-setup.exe",
+            "suffix": "x64-setup.exe",
+            "platforms": "windows-x86_64"
+          }
+        ]
+    # They exist only in the `release` environment, which the build job enters. Naming them here
+    # is what lets that job see them.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

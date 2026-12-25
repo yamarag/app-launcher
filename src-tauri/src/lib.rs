@@ -39,3 +39,29 @@ pub fn run() {
     launcher::start(&app).expect("error while starting the launcher");
     app.run(launcher::on_event);
 }
+
+#[cfg(test)]
+mod tests {
+    use tauri::test::MockRuntime;
+
+    /// The shared release workflow cannot see a mistake here, and a launcher that is released
+    /// with one never gets an update again.
+    #[test]
+    fn the_launcher_looks_for_its_own_releases() {
+        let context = super::context::<MockRuntime>();
+        let updater = &context.config().plugins.0["updater"];
+
+        assert_eq!(
+            updater["endpoints"],
+            serde_json::json!([
+                "https://github.com/yamarag/app-launcher/releases/latest/download/latest.json"
+            ])
+        );
+        assert_eq!(updater["requireSignedVersion"], true);
+        // The workflow sets it. Here it would make every build ask for the key.
+        assert_eq!(
+            context.config().bundle.create_updater_artifacts,
+            tauri::utils::config::Updater::Bool(false)
+        );
+    }
+}

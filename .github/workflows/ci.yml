@@ -17,16 +17,16 @@ concurrency:
 
 jobs:
   web:
-    uses: yamarag/shared-workflows/.github/workflows/web.yml@v1.1.1
+    uses: yamarag/shared-workflows/.github/workflows/web.yml@v1.2.0
   secrets:
-    uses: yamarag/shared-workflows/.github/workflows/secrets.yml@v1.1.1
+    uses: yamarag/shared-workflows/.github/workflows/secrets.yml@v1.2.0
   rust:
     name: rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    uses: yamarag/shared-workflows/.github/workflows/rust.yml@v1.1.1
+    uses: yamarag/shared-workflows/.github/workflows/rust.yml@v1.2.0
     with:
       runs-on: ${{ matrix.os }}
   # Only when started by hand: builds the Windows installer and keeps it for 30 days.
@@ -82,9 +82,9 @@ jobs:
   #
   # 中継役（relay/。Bun のワークスペースに typecheck・test）を足したら
   # worker:
-  #   uses: yamarag/shared-workflows/.github/workflows/worker.yml@v1.1.1
+  #   uses: yamarag/shared-workflows/.github/workflows/worker.yml@v1.2.0
   #
   # Supabase を足したら（mise.toml に Supabase CLI、package.json に test:integration。
   # ポートは 54320〜54329 のまま）
   # supabase:
-  #   uses: yamarag/shared-workflows/.github/workflows/supabase.yml@v1.1.1
+  #   uses: yamarag/shared-workflows/.github/workflows/supabase.yml@v1.2.0
