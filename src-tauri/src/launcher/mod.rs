@@ -226,11 +226,20 @@ impl<S: Source, M: Machine> Launcher<S, M> {
     }
 
     /// Returns when the install has ended, or at once when it cannot begin.
-    pub fn install(&self, id: &str, version: &Version) {
+    /// `shown` is the installed version that the window showed. When the app is
+    /// no longer at it, what was asked for may now mean going back without the
+    /// question the window asks first, so nothing is done.
+    pub fn install(&self, id: &str, version: &Version, shown: Option<&Version>) {
         let Some(app) = self.find(id) else { return };
         let begun = self.change(|book| {
-            // Read under the same lock: this is what the window showed.
+            // Read under the same lock as the install begins.
             let from = book.installed(id).cloned();
+            if from.as_ref() != shown {
+                eprintln!(
+                    "not installing {id} {version}: the window showed {shown:?}, not {from:?}"
+                );
+                return None;
+            }
             book.begin_install(id, version).then_some(from)
         });
         let Some(from) = begun else { return };
@@ -356,11 +365,22 @@ pub fn check_now(launcher: State<'_, Current>) {
 }
 
 #[tauri::command]
-pub fn install_version(launcher: State<'_, Current>, id: String, version: String) {
-    match Version::parse(&version) {
-        Ok(version) => in_background(&launcher, move |launcher| launcher.install(&id, &version)),
-        // Only versions that can be read are ever offered.
-        Err(error) => eprintln!("cannot install {id} {version:?}: {error}"),
+pub fn install_version(
+    launcher: State<'_, Current>,
+    id: String,
+    version: String,
+    installed: Option<String>,
+) {
+    let versions = Version::parse(&version).and_then(|version| {
+        let installed = installed.as_deref().map(Version::parse).transpose()?;
+        Ok((version, installed))
+    });
+    match versions {
+        Ok((version, installed)) => in_background(&launcher, move |launcher| {
+            launcher.install(&id, &version, installed.as_ref())
+        }),
+        // Only versions that can be read are ever offered or shown.
+        Err(error) => eprintln!("cannot install {id} {version:?} over {installed:?}: {error}"),
     }
 }
 
@@ -388,6 +408,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::Receiver;
     use std::time::Instant;
 
@@ -548,8 +569,10 @@ mod tests {
             self
         }
 
+        /// As the window does when it shows the state as it is now.
         fn install(&self, number: &str) {
-            self.launcher.install(ID, &version(number));
+            let shown = self.app().installed.map(|shown| version(&shown));
+            self.launcher.install(ID, &version(number), shown.as_ref());
         }
 
         /// What the window was told since the last call.
@@ -650,6 +673,43 @@ mod tests {
     }
 
     #[test]
+    fn an_install_begins_only_from_the_version_the_window_showed() {
+        for (installed, shown) in [
+            (Some("0.1.1"), Some("0.1.0")),
+            (Some("0.1.1"), None),
+            (None, Some("0.1.1")),
+        ] {
+            let downloads = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&downloads);
+            let trial = Trial::new(installed)
+                .on_download(move |_| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Ok(Vec::new())
+                })
+                .checked();
+            let before = trial.app();
+            let shown = shown.map(version);
+
+            trial
+                .launcher
+                .install(ID, &version("0.2.0"), shown.as_ref());
+
+            assert_eq!(
+                downloads.load(Ordering::SeqCst),
+                0,
+                "{installed:?} {shown:?}"
+            );
+            assert_eq!(trial.sent(), [], "{installed:?} {shown:?}");
+            assert_eq!(trial.app(), before);
+
+            // With what is really there, it goes on.
+            trial.install("0.2.0");
+            assert_eq!(downloads.load(Ordering::SeqCst), 1);
+            assert_eq!(trial.app().installed.as_deref(), Some("0.2.0"));
+        }
+    }
+
+    #[test]
     fn a_failed_install_ends_with_its_reason() {
         let download = Trial::new(Some("0.1.1"))
             .on_download(|_| Err(FetchProblem::BadSignature))
@@ -746,12 +806,12 @@ mod tests {
         let launcher = &trial.launcher;
 
         thread::scope(|scope| {
-            scope.spawn(|| launcher.install(ID, &version("0.2.0")));
+            scope.spawn(|| launcher.install(ID, &version("0.2.0"), Some(&version("0.1.1"))));
             barrier.wait();
             let job = launcher.state().apps[0].job;
             let may_quit = launcher.may_quit();
             // Both return at once and change nothing.
-            launcher.install(ID, &version("0.1.0"));
+            launcher.install(ID, &version("0.1.0"), Some(&version("0.1.1")));
             launcher.open(ID);
             // Before the assertions, so that a failed one does not leave the thread waiting.
             barrier.wait();
@@ -779,7 +839,7 @@ mod tests {
         let launcher = &trial.launcher;
 
         thread::scope(|scope| {
-            scope.spawn(|| launcher.install(ID, &version("0.2.0")));
+            scope.spawn(|| launcher.install(ID, &version("0.2.0"), Some(&version("0.1.1"))));
             barrier.wait();
             let may_quit = launcher.may_quit();
             barrier.wait();
@@ -808,7 +868,7 @@ mod tests {
             .checked();
         let launcher = &trial.launcher;
         thread::scope(|scope| {
-            scope.spawn(|| launcher.install(ID, &version("0.2.0")));
+            scope.spawn(|| launcher.install(ID, &version("0.2.0"), Some(&version("0.1.1"))));
             barrier.wait();
             let start = Instant::now();
             launcher.before_exit(LONG);
@@ -834,7 +894,7 @@ mod tests {
         let (ended, end) = mpsc::channel();
 
         thread::scope(|scope| {
-            scope.spawn(|| launcher.install(ID, &version("0.1.1")));
+            scope.spawn(|| launcher.install(ID, &version("0.1.1"), Some(&version("0.2.0"))));
             barrier.wait();
 
             // It gives up at the limit.

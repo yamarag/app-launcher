@@ -54,7 +54,8 @@ export interface Backend {
   getState(): Promise<LauncherState>;
   /** 始めるだけで返る。結果は `onStateChanged` に届く（下の3つも同じ） */
   checkNow(): Promise<void>;
-  installVersion(id: string, version: string): Promise<void>;
+  /** `installed` は画面に出ていた入っている版。実際と違っていたら、何も入れない */
+  installVersion(id: string, version: string, installed: string | null): Promise<void>;
   openApp(id: string): Promise<void>;
   refreshInstalled(): Promise<void>;
   /** 受け取るのをやめる関数を返す */
@@ -67,7 +68,8 @@ let registered: Promise<unknown> = Promise.resolve();
 export const tauriBackend: Backend = {
   getState: () => registered.then(() => invoke("get_state")),
   checkNow: () => invoke("check_now"),
-  installVersion: (id, version) => invoke("install_version", { id, version }),
+  installVersion: (id, version, installed) =>
+    invoke("install_version", { id, version, installed }),
   openApp: (id) => invoke("open_app", { id }),
   refreshInstalled: () => invoke("refresh_installed"),
   onStateChanged: (cb) => {

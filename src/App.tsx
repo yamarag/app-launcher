@@ -34,11 +34,12 @@ export default function App({ backend = tauriBackend }: { backend?: Backend }) {
   // 聞いていたことが変わったら、入れずに閉じる。後で同じ状態に戻っても、出し直さない
   if (asking && !stillAsked) setAsking(null);
 
-  const install = (id: string, version: string) => {
+  /** `installed` は、頼むと決めたときに画面に出ていた版 */
+  const install = (id: string, version: string, installed: string | null) => {
     // 入れている間、欄にはこの版を出し続ける。Rust が断ると選んだままになるが、
     // 欄とボタンは同じ版を指すので、押し直せるだけで困らない
     pick(id, version);
-    backend.installVersion(id, version).catch(console.error);
+    backend.installVersion(id, version, installed).catch(console.error);
   };
 
   return (
@@ -69,7 +70,7 @@ export default function App({ backend = tauriBackend }: { backend?: Backend }) {
                 if (installed !== null && compareVersions(version, installed) < 0) {
                   setAsking({ id, version, installed, opener });
                 } else {
-                  install(id, version);
+                  install(id, version, installed);
                 }
               }}
               onOpen={() => void backend.openApp(app.id).catch(console.error)}
@@ -94,7 +95,7 @@ export default function App({ backend = tauriBackend }: { backend?: Backend }) {
           onCancel={() => setAsking(null)}
           onConfirm={() => {
             setAsking(null);
-            install(asking.id, asking.version);
+            install(asking.id, asking.version, asking.installed);
           }}
         />
       )}

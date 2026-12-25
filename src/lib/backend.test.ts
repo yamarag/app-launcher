@@ -38,12 +38,14 @@ it("受け取りの登録が済んでから状態を聞き、やめた後は呼�
 
 it("コマンドの名前と引数", async () => {
   await tauriBackend.checkNow();
-  await tauriBackend.installVersion("display-control", "0.2.0");
+  await tauriBackend.installVersion("display-control", "0.2.0", "0.1.1");
+  await tauriBackend.installVersion("display-control", "0.2.0", null);
   await tauriBackend.openApp("display-control");
   await tauriBackend.refreshInstalled();
   expect(invoke.mock.calls).toEqual([
     ["check_now"],
-    ["install_version", { id: "display-control", version: "0.2.0" }],
+    ["install_version", { id: "display-control", version: "0.2.0", installed: "0.1.1" }],
+    ["install_version", { id: "display-control", version: "0.2.0", installed: null }],
     ["open_app", { id: "display-control" }],
     ["refresh_installed"],
   ]);
