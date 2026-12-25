@@ -342,9 +342,13 @@ mod tests {
 
     /// An app with the real `tauri.conf.json`, so that its updater settings are tested too.
     fn app() -> tauri::App<MockRuntime> {
+        app_with(crate::context())
+    }
+
+    fn app_with(context: tauri::Context<MockRuntime>) -> tauri::App<MockRuntime> {
         mock_builder()
             .plugin(tauri_plugin_updater::Builder::new().build())
-            .build(crate::context())
+            .build(context)
             .expect("a mock app")
     }
 
@@ -864,13 +868,12 @@ mod tests {
         );
     }
 
-    /// Like `find_own`, from a local server. The launcher of the tests is 0.1.0.
+    /// Like `find_own`, from a local server. The running launcher is 0.1.0, whatever the real
+    /// version is, because the signed files of the tests have fixed versions.
     fn find_own_at(url: Url) -> Result<Option<(Version, Update)>, FetchProblem> {
-        assert_eq!(
-            crate::context::<MockRuntime>().package_info().version,
-            version("0.1.0")
-        );
-        let app = app();
+        let mut context = crate::context();
+        context.package_info_mut().version = version("0.1.0");
+        let app = app_with(context);
         let builder = updater(app.handle()).unwrap();
         block_on(newer(
             builder.endpoints(vec![url]).unwrap().pubkey(PUBKEY.trim()),
