@@ -16,7 +16,7 @@
 - パッケージ管理はBun（`bun install`、`bun run <script>`、`bunx`）。ロックファイルは `bun.lock` だけ。npm・pnpm・yarnは使わない
 - 先にテストを書き、落ちるのを確かめてから実装する
 - テストは必ず `bun run test` で走らせる（1回だけなら `bun run test --run`）。`bun test` はBun内蔵の別のテストランナーが動くので使わない
-- CIは `.github/workflows/ci.yml` から shared-workflows の共通ワークフローを正確なバージョン（`@v1.1.1` など）で呼ぶ。`package.json` の `lint`・`typecheck`・`test`・`build` はCIが使うので、名前を変えたり消したりしない。Supabase や中継役を足したら、そのジョブが使うスクリプト（`test:integration`、中継役のフォルダの `typecheck`・`test`）も同じ扱い（呼ぶ側の約束は shared-workflows の README）
+- CIは `.github/workflows/ci.yml` から shared-workflows の共通ワークフローを正確なバージョン（`@v1.2.0` など）で呼ぶ。`release.yml` も同じバージョンにそろえる（そろっているかはテストが確かめる）。`package.json` の `lint`・`typecheck`・`test`・`build` はCIが使うので、名前を変えたり消したりしない。Supabase や中継役を足したら、そのジョブが使うスクリプト（`test:integration`、中継役のフォルダの `typecheck`・`test`）も同じ扱い（呼ぶ側の約束は shared-workflows の README）
 
 | 種類                             | コマンド                                                       |
 | -------------------------------- | -------------------------------------------------------------- |
@@ -65,6 +65,17 @@
 ## 技術を足したとき
 
 Supabase や中継役を足したら、game-collection の `CLAUDE.md` の「Supabase」「中継役（`relay/`）」の節を見本に、このファイルに節を足す（手元の Supabase を worktree で共有するか、設定ファイルの場所、中継役の秘密情報の置き場所 など）。
+
+## リリース
+
+出し方は `README.md` の「リリースを出す」、作りは設計書の「リリース」と「ランチャー自身の更新」。
+
+- **タグを付けるのも、下書きを公開するのも、持ち主の依頼があったときだけ行う。** 公開すると、入れてあるランチャーに更新が届くため。付けたタグは、付け直さない
+- 版の番号は `src-tauri/Cargo.toml` の `version` だけで決める。`tauri.conf.json` に `version` を足さない
+- 更新用の署名の秘密鍵とパスワードは、GitHub の `release` 環境の Secrets と持ち主だけが持つ。中身を聞かない、表示しない
+- `tauri.conf.json` の `plugins.updater` の `pubkey` と `endpoints` を変えると、入れてあるランチャーが更新を受け取れなくなる。`createUpdaterArtifacts` は書かない（ワークフローが付ける。書くと、鍵のない手元のビルドが失敗する）
+- リリースの中身（ビルド・署名の確かめ・下書き）は shared-workflows の `release-tauri.yml` にあり、直すときは shared-workflows で直して新しい版を出す。このリポジトリの `release.yml` を変えてブランチにプッシュすると、使い捨ての鍵で練習が走る。`tauri.conf.json` や `src-tauri/Cargo.toml` だけを変えたときは走らないので、`gh workflow run release.yml --ref <ブランチ>` で動かす（`release.yml` が main に入ってから使える）
+- 更新を手元で試すときは、別の識別名（`identifier`）と使い捨ての鍵、手元のサーバーを使う。`http` を使えるのは `--debug` のビルドだけ
 
 ## 秘密情報
 

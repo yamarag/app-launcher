@@ -13,6 +13,8 @@ use crate::installer::{InstallProblem, Outcome};
 use crate::releases::FetchProblem;
 use crate::status::{Latest, Situation, situation};
 
+use super::own::{OwnState, OwnUpdate};
+
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Everything the window shows.
@@ -22,6 +24,7 @@ pub struct LauncherState {
     pub apps: Vec<AppState>,
     /// The version of the launcher.
     pub version: String,
+    pub own: OwnState,
     /// When the latest version of every app was last found out, in milliseconds since 1970.
     pub checked_at: Option<u64>,
     pub checking: bool,
@@ -103,6 +106,7 @@ pub struct Book {
     last_check: Option<SystemTime>,
     check: Option<Check>,
     install: Option<Install>,
+    own: OwnUpdate,
     quitting: bool,
 }
 
@@ -130,6 +134,8 @@ struct Check {
     asked: bool,
     latest: BTreeSet<&'static str>,
     lists: BTreeSet<&'static str>,
+    /// There was an answer for the launcher itself.
+    own: bool,
 }
 
 /// The install that is running. There is only one place for it, so there is only one.
@@ -159,6 +165,7 @@ impl Book {
             last_check: None,
             check: None,
             install: None,
+            own: OwnUpdate::default(),
             quitting: false,
         }
     }
@@ -167,6 +174,7 @@ impl Book {
         LauncherState {
             apps: self.apps.iter().map(|app| self.app_state(app)).collect(),
             version: self.version.clone(),
+            own: self.own.state(),
             checked_at: self.checked_at.map(milliseconds),
             // The first check begins as soon as the launcher starts. A window that asks before
             // that must not say that the check failed.
@@ -237,6 +245,7 @@ impl Book {
             asked,
             latest: BTreeSet::new(),
             lists: BTreeSet::new(),
+            own: false,
         });
         true
     }
@@ -270,6 +279,9 @@ impl Book {
         let Some(check) = self.check.take() else {
             return;
         };
+        if check.asked && !check.own {
+            self.own.check_failed();
+        }
         let installing = self.install.as_ref().map(|install| install.id);
         for app in &mut self.apps {
             let id = app.managed.id;
@@ -285,7 +297,7 @@ impl Book {
 
     /// `false` when this version cannot be installed now.
     pub fn begin_install(&mut self, id: &str, version: &Version) -> bool {
-        if self.install.is_some() {
+        if self.install.is_some() || self.own.is_running() {
             return false;
         }
         let Some(app) = self.app_mut(id) else {
@@ -347,6 +359,48 @@ impl Book {
         }
     }
 
+    /// Only for an answer, like `latest_found`.
+    pub fn own_checked(&mut self, newer: Option<Version>) {
+        if let Some(check) = &mut self.check {
+            check.own = true;
+        }
+        self.own.checked(newer);
+    }
+
+    /// `false` when the launcher itself cannot be updated now.
+    pub fn begin_own_update(&mut self) -> bool {
+        self.install.is_none() && self.own.begin()
+    }
+
+    /// What is the newest after the button was pressed. After a `false` the update has ended,
+    /// because that version was withdrawn.
+    pub fn own_found(&mut self, newer: Option<Version>) -> bool {
+        self.own.found(newer)
+    }
+
+    pub fn own_received(&mut self, bytes: u64, total: Option<u64>) {
+        self.own
+            .received(total.and_then(|total| percent(bytes, total)));
+    }
+
+    /// `false` when the launcher is quitting.
+    pub fn start_placing_own(&mut self) -> bool {
+        if !self.quitting {
+            self.own.start_placing();
+        }
+        !self.quitting
+    }
+
+    /// `false` when the launcher is quitting, so that it does not come back.
+    pub fn own_update_placed(&mut self) -> bool {
+        self.own.placed();
+        !self.quitting
+    }
+
+    pub fn own_update_failed(&mut self) {
+        self.own.failed();
+    }
+
     pub fn can_open(&self, id: &str) -> bool {
         self.app(id).is_some() && self.job(id).is_none()
     }
@@ -384,9 +438,8 @@ impl Book {
     }
 
     pub fn is_placing(&self) -> bool {
-        self.install
-            .as_ref()
-            .is_some_and(|install| install.job == Job::Placing)
+        let app = self.install.as_ref().map(|install| install.job);
+        app == Some(Job::Placing) || self.own.is_placing()
     }
 
     fn job(&self, id: &str) -> Option<Job> {
@@ -445,6 +498,7 @@ mod tests {
     use serde_json::json;
     use tempfile::tempdir;
 
+    use super::super::own::OwnProblem;
     use super::*;
     use crate::catalog::{MacApp, WindowsApp};
 
@@ -988,6 +1042,7 @@ mod tests {
                     },
                 ],
                 "version": "0.1.0",
+                "own": {"newVersion": null, "job": null, "problem": "checkFailed"},
                 "checkedAt": 3_600_000,
                 "checking": true,
             })
@@ -996,6 +1051,205 @@ mod tests {
             serde_json::to_value(Job::Placing).unwrap(),
             json!({"kind": "placing"})
         );
+    }
+
+    /// 0.2.0 of the launcher was found.
+    fn book_with_own_update() -> Book {
+        let mut book = book_with(Some("0.1.1"));
+        own_check(&mut book, false, Some(Some("0.2.0")));
+        book
+    }
+
+    /// `None` is a failure, `Some(None)` says that nothing is newer. The apps get no answer.
+    fn own_check(book: &mut Book, asked: bool, answer: Option<Option<&str>>) {
+        let now = book.last_check.unwrap_or(UNIX_EPOCH) + CHECK_INTERVAL;
+        assert!(book.start_check(asked, now));
+        if let Some(newer) = answer {
+            book.own_checked(newer.map(version));
+        }
+        book.finish_check(now);
+    }
+
+    fn own(book: &Book) -> OwnState {
+        book.state().own
+    }
+
+    fn offer(number: &str) -> OwnState {
+        OwnState {
+            new_version: Some(number.into()),
+            job: None,
+            problem: None,
+        }
+    }
+
+    const NOTHING_NEW: OwnState = OwnState {
+        new_version: None,
+        job: None,
+        problem: None,
+    };
+
+    #[test]
+    fn a_newer_launcher_is_offered() {
+        let mut book = book_with(Some("0.1.1"));
+        assert_eq!(own(&book), NOTHING_NEW);
+
+        own_check(&mut book, false, Some(Some("0.2.0")));
+        assert_eq!(own(&book), offer("0.2.0"));
+
+        // It was withdrawn.
+        own_check(&mut book, false, Some(None));
+        assert_eq!(own(&book), NOTHING_NEW);
+    }
+
+    #[test]
+    fn only_a_check_that_was_asked_for_tells_about_the_launcher() {
+        let mut book = book_with_own_update();
+
+        own_check(&mut book, false, None);
+        assert_eq!(own(&book), offer("0.2.0"));
+
+        own_check(&mut book, true, None);
+        assert_eq!(own(&book).problem, Some(OwnProblem::CheckFailed));
+        assert_eq!(own(&book).new_version.as_deref(), Some("0.2.0"));
+
+        own_check(&mut book, false, Some(Some("0.2.0")));
+        assert_eq!(own(&book), offer("0.2.0"));
+    }
+
+    #[test]
+    fn the_time_of_the_check_does_not_need_the_launcher() {
+        let mut book = new_book();
+
+        check(&mut book, true, Some("0.2.0"), None);
+
+        assert!(book.state().checked_at.is_some());
+        assert_eq!(own(&book).problem, Some(OwnProblem::CheckFailed));
+    }
+
+    #[test]
+    fn the_launcher_and_an_app_are_never_updated_together() {
+        let mut book = book_with_own_update();
+
+        assert!(book.begin_install("one", &version("0.2.0")));
+        assert!(!book.begin_own_update());
+        book.finish_install(Err(Problem::DownloadFailed));
+
+        assert!(book.begin_own_update());
+        assert!(!book.begin_own_update(), "only once");
+        assert!(!book.begin_install("one", &version("0.2.0")));
+        assert!(book.can_open("one"));
+        book.own_update_failed();
+
+        assert!(book.begin_install("one", &version("0.2.0")));
+    }
+
+    #[test]
+    fn a_launcher_without_a_newer_version_is_not_updated() {
+        assert!(!book_with(Some("0.1.1")).begin_own_update());
+    }
+
+    #[test]
+    fn a_withdrawn_launcher_is_not_installed() {
+        let mut book = book_with_own_update();
+        assert!(book.begin_own_update());
+
+        assert!(!book.own_found(None));
+
+        assert_eq!(own(&book), NOTHING_NEW);
+        assert!(!book.begin_own_update());
+        assert!(book.begin_install("one", &version("0.2.0")));
+    }
+
+    #[test]
+    fn a_newer_find_replaces_the_offer() {
+        let mut book = book_with_own_update();
+        assert!(book.begin_own_update());
+
+        assert!(book.own_found(Some(version("0.3.0"))));
+        book.own_received(62, Some(100));
+
+        assert_eq!(own(&book).new_version.as_deref(), Some("0.3.0"));
+        let percent = Some(62);
+        assert_eq!(own(&book).job, Some(Job::Downloading { percent }));
+    }
+
+    #[test]
+    fn a_check_during_the_update_changes_nothing() {
+        let mut book = book_with_own_update();
+        assert!(book.begin_own_update());
+        let updating = own(&book);
+
+        own_check(&mut book, true, Some(None));
+        assert_eq!(own(&book), updating);
+        own_check(&mut book, true, None);
+        assert_eq!(own(&book), updating);
+    }
+
+    #[test]
+    fn a_failed_update_can_be_tried_again() {
+        let mut book = book_with_own_update();
+        assert!(book.begin_own_update());
+        book.own_update_failed();
+        let failed = OwnState {
+            problem: Some(OwnProblem::UpdateFailed),
+            ..offer("0.2.0")
+        };
+        assert_eq!(own(&book), failed);
+
+        // The same version is still the one that failed, also when no check gets through.
+        own_check(&mut book, false, Some(Some("0.2.0")));
+        assert_eq!(own(&book), failed);
+        own_check(&mut book, true, None);
+        assert_eq!(own(&book), failed);
+
+        assert!(book.begin_own_update());
+        assert_eq!(own(&book).problem, None);
+        book.own_update_failed();
+        own_check(&mut book, false, Some(Some("0.3.0")));
+        assert_eq!(own(&book), offer("0.3.0"));
+    }
+
+    #[test]
+    fn the_launcher_stays_open_only_while_it_is_replaced() {
+        let mut book = book_with_own_update();
+        assert!(book.begin_own_update());
+        assert!(!book.is_placing());
+        assert!(book.start_placing_own());
+        assert_eq!(own(&book).job, Some(Job::Placing));
+        assert!(!book.may_quit());
+
+        assert!(book.own_update_placed());
+
+        // Until it starts again, nothing else may begin.
+        assert_eq!(own(&book).job, Some(Job::Placing));
+        assert!(!book.begin_install("one", &version("0.2.0")));
+        assert!(book.may_quit());
+    }
+
+    #[test]
+    fn a_launcher_that_is_quitting_is_neither_replaced_nor_restarted() {
+        let mut book = book_with_own_update();
+        assert!(book.begin_own_update());
+        assert!(book.may_quit(), "closing works while downloading");
+        assert!(!book.start_placing_own());
+
+        let mut book = book_with_own_update();
+        assert!(book.begin_own_update());
+        assert!(book.start_placing_own());
+        book.quit();
+        assert!(book.is_placing());
+        assert!(!book.own_update_placed());
+        assert!(!book.is_placing());
+    }
+
+    #[test]
+    fn the_problems_of_the_launcher_have_camel_case_names() {
+        for (problem, name) in [
+            (OwnProblem::CheckFailed, "checkFailed"),
+            (OwnProblem::UpdateFailed, "updateFailed"),
+        ] {
+            assert_eq!(serde_json::to_value(problem).unwrap(), name);
+        }
     }
 
     #[test]

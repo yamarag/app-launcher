@@ -151,6 +151,6 @@ it("確かめた時刻は24時間表記で、ほかの日なら日付を付け�
   const now = at(12, 25, 18, 0);
   expect(checkedText(at(12, 25, 15, 20), now)).toBe("15:20 に確かめました");
   expect(checkedText(at(12, 25, 0, 5), now)).toBe("0:05 に確かめました");
-  expect(checkedText(at(12, 24, 15, 20), now)).toBe("12月24日 15:20 に確かめました");
+  expect(checkedText(at(12, 24, 15, 20), now)).toBe("12月24日 15:20");
   expect(checkedText(null, now)).toBeNull();
 });

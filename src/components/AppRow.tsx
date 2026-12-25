@@ -11,26 +11,14 @@ import {
   versionLabel,
 } from "@/lib/describe";
 import { buttonStyle } from "./buttonStyle";
+import QuietPercent from "./QuietPercent";
 
 const ICONS: Record<string, string | undefined> = { "display-control": displayControl };
-
-/** 読み上げが割合を何度も読まないように、数字だけを隠す */
-function quietPercent(text: string) {
-  return text.split(/(\d+%)/).map((part, index) =>
-    index % 2 ? (
-      <span key={index} aria-hidden="true">
-        {part}
-      </span>
-    ) : (
-      part
-    ),
-  );
-}
 
 interface Props {
   app: AppState;
   checking: boolean;
-  /** どれかのアプリを入れている */
+  /** どれかのアプリを入れているか、ランチャーを更新している */
   busy: boolean;
   picked: string | undefined;
   onPick: (version: string) => void;
@@ -74,7 +62,7 @@ export default function AppRow({ app, checking, busy, picked, onPick, onInstall,
         aria-live="polite"
         className="col-start-2 row-start-2 min-h-[21px] text-[13px] text-soft tabular-nums"
       >
-        {quietPercent(describe(app, checking))}
+        <QuietPercent text={describe(app, checking)} />
       </p>
       {version !== null && (
         <select

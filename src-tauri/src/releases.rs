@@ -9,7 +9,7 @@ use std::time::Duration;
 use semver::Version;
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime};
-use tauri_plugin_updater::{Error, Update, UpdaterExt};
+use tauri_plugin_updater::{Error, Update, UpdaterBuilder, UpdaterExt};
 use url::Url;
 
 use crate::catalog::ManagedApp;
@@ -98,6 +98,23 @@ pub async fn download<R: Runtime>(
     download_from(app, managed.pubkey, url, version, progress).await
 }
 
+/// The latest release of the launcher itself, when it is newer than the running one and has a
+/// file for this PC. Where it is and its key are in `tauri.conf.json`.
+pub async fn find_own<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<(Version, Update)>, FetchProblem> {
+    newer(updater(app).map_err(|error| fetch_problem(&error))?).await
+}
+
+/// The file of an update from `find_own`, returned only when its signature and its version
+/// are right.
+pub async fn download_own(
+    update: &Update,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, FetchProblem> {
+    fetch_file(update.clone(), progress).await
+}
+
 // The functions below take the URLs so that the tests can use a local server. They are
 // private: the rest of the launcher can fetch the information only from the URLs that
 // `ManagedApp` builds. The URL of the file comes from that information (`latest.json`), so
@@ -163,9 +180,9 @@ async fn download_from<R: Runtime>(
     pubkey: &str,
     url: Url,
     version: &Version,
-    mut progress: impl FnMut(u64, Option<u64>),
+    progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, FetchProblem> {
-    let (mut update, announced) = check(app, pubkey, url)
+    let (update, announced) = check(app, pubkey, url)
         .await
         .map_err(|error| fetch_problem(&error))?;
     // `requireSignedVersion` ties the file to the announced number. This ties that number
@@ -173,6 +190,13 @@ async fn download_from<R: Runtime>(
     if announced != *version {
         return Err(FetchProblem::BadSignature);
     }
+    fetch_file(update, progress).await
+}
+
+async fn fetch_file(
+    mut update: Update,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, FetchProblem> {
     update.timeout = Some(DOWNLOAD_TIMEOUT);
     let mut received = 0;
     // The plugin returns the bytes only after it has verified them.
@@ -188,21 +212,43 @@ async fn download_from<R: Runtime>(
         .map_err(|error| fetch_problem(&error))
 }
 
+/// What every request of the updater has in common.
+fn updater<R: Runtime>(app: &AppHandle<R>) -> Result<UpdaterBuilder, Error> {
+    Ok(app
+        .updater_builder()
+        // The plugin uses the headers and the client settings for the file too.
+        .header(reqwest::header::USER_AGENT, USER_AGENT)?
+        .configure_client(|client| client.https_only(https_only()))
+        .timeout(CHECK_TIMEOUT))
+}
+
+/// What the updater offers to the running launcher.
+async fn newer(builder: UpdaterBuilder) -> Result<Option<(Version, Update)>, FetchProblem> {
+    let found = async {
+        let Some(update) = builder.build()?.check().await? else {
+            return Ok(None);
+        };
+        Ok(Some((Version::parse(&update.version)?, update)))
+    };
+    match found.await {
+        Ok(found) => Ok(found),
+        Err(error) => match fetch_problem(&error) {
+            FetchProblem::Unsupported => Ok(None),
+            problem => Err(problem),
+        },
+    }
+}
+
 /// Reads the update information at `url`, whatever version it announces.
 async fn check<R: Runtime>(
     app: &AppHandle<R>,
     pubkey: &str,
     url: Url,
 ) -> Result<(Update, Version), Error> {
-    let update = app
-        .updater_builder()
+    let update = updater(app)?
         .endpoints(vec![url])?
         .pubkey(pubkey)
-        // The plugin uses the headers and the client settings for the file too.
-        .header(reqwest::header::USER_AGENT, USER_AGENT)?
-        .configure_client(|client| client.https_only(https_only()))
         .version_comparator(|_, _| true)
-        .timeout(CHECK_TIMEOUT)
         .build()?
         .check()
         .await?
@@ -296,9 +342,13 @@ mod tests {
 
     /// An app with the real `tauri.conf.json`, so that its updater settings are tested too.
     fn app() -> tauri::App<MockRuntime> {
+        app_with(crate::context())
+    }
+
+    fn app_with(context: tauri::Context<MockRuntime>) -> tauri::App<MockRuntime> {
         mock_builder()
             .plugin(tauri_plugin_updater::Builder::new().build())
-            .build(crate::context())
+            .build(context)
             .expect("a mock app")
     }
 
@@ -483,6 +533,7 @@ mod tests {
         assert_send(latest(app, managed));
         assert_send(versions(app, managed, known));
         assert_send(download(app, managed, &Version::new(0, 1, 0), |_, _| {}));
+        assert_send(find_own(app));
     }
 
     /// Verifies a fixture without the updater, which refuses it for having no version.
@@ -815,5 +866,90 @@ mod tests {
             head.contains("accept: application/vnd.github+json\r\n"),
             "{head}"
         );
+    }
+
+    /// Like `find_own`, from a local server. The running launcher is 0.1.0, whatever the real
+    /// version is, because the signed files of the tests have fixed versions.
+    fn find_own_at(url: Url) -> Result<Option<(Version, Update)>, FetchProblem> {
+        let mut context = crate::context();
+        context.package_info_mut().version = version("0.1.0");
+        let app = app_with(context);
+        let builder = updater(app.handle()).unwrap();
+        block_on(newer(
+            builder.endpoints(vec![url]).unwrap().pubkey(PUBKEY.trim()),
+        ))
+    }
+
+    #[test]
+    fn a_newer_launcher_is_found_and_downloaded() {
+        let server = Server::start();
+        let url = server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
+        let mut last = None;
+
+        let (found, update) = find_own_at(url).unwrap().unwrap();
+        let file = block_on(download_own(&update, |received, total| {
+            last = Some((received, total));
+        }));
+
+        assert_eq!(found, version("0.2.0"));
+        assert_eq!(file.as_deref(), Ok(NEW_FILE));
+        let length = NEW_FILE.len() as u64;
+        assert_eq!(last, Some((length, Some(length))));
+        for head in server.requests.lock().unwrap().iter() {
+            let head = head.to_lowercase();
+            assert!(head.contains("user-agent: app-launcher\r\n"), "{head}");
+        }
+    }
+
+    #[test]
+    fn the_same_or_an_older_launcher_is_no_update() {
+        for announced in ["0.1.0", "0.0.9"] {
+            let server = Server::start();
+            let url = server.publish(announced, OLD_FILE, OLD_SIGNATURE);
+
+            assert!(matches!(find_own_at(url), Ok(None)), "{announced}");
+        }
+    }
+
+    #[test]
+    fn a_launcher_for_another_computer_is_no_update() {
+        let server = Server::start();
+        let url = server.publish_for_another_computer("0.2.0");
+
+        assert!(matches!(find_own_at(url), Ok(None)));
+    }
+
+    #[test]
+    fn a_launcher_signed_for_another_version_is_refused() {
+        let server = Server::start();
+        let url = server.publish("0.2.0", OLD_FILE, OLD_SIGNATURE);
+
+        let (_, update) = find_own_at(url).unwrap().unwrap();
+
+        assert_eq!(
+            block_on(download_own(&update, |_, _| {})),
+            Err(FetchProblem::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_launcher_without_a_release_is_a_failed_check() {
+        let server = Server::start();
+
+        assert_eq!(
+            find_own_at(server.url("/latest.json")).err(),
+            Some(FetchProblem::Unreachable)
+        );
+    }
+
+    #[test]
+    fn the_launcher_is_never_fetched_without_https() {
+        let server = Server::start();
+        let url = server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
+
+        HTTPS_ONLY_ANSWERS.set([true].into());
+
+        assert_eq!(find_own_at(url).err(), Some(FetchProblem::Unreachable));
+        assert!(server.paths().is_empty(), "{:?}", server.paths());
     }
 }

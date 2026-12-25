@@ -35,12 +35,13 @@
 - 押せないものは、不透明度で薄くしない。文字は控えめな色（`soft`）、主なボタンは塗りをやめて線の枠にする。薄くすると、入れている版の番号やフォーカスの枠が読めなくなる
 - フォーカスが残るように、ボタンは `disabled` ではなく `aria-disabled` にする。押したボタンが消えるときは、行に移す（マウスで押したときは、行に枠を出さない）
 - 幅は 700px。高さは中身で決め、画面の8割を超えたら一覧の中だけを送る。いちばん下の行は、いつも見える
+- いちばん下の行で色を付けるのは、ランチャー自身の「更新する」と「もう一度」だけ。文は `src/lib/describeOwn.ts` で決める。更新の文と日付つきの時刻が並んでも、700px に収める
 - 確認を出すのは、今より前の版にするときだけ。ボタンの名前ではなく、版の比べ方で決める
 - `tauri.conf.json` の窓の高さは、状態が届く前の見た目。アプリが1本のときの高さ（119px）に、Mac のタイトルバー（32px）を足した値にしている。アプリを足したら直す
 - Mac の Tauri の窓は、`setSize` の高さにタイトルバーが含まれる。大きさは `src/lib/fitWindow.ts` の `windowSizer` を通して変える
 
 ### 見た目の確かめ方
 
-`bun run dev` を開き、`http://localhost:1420/?preview=<状態>&rows=<行の数>` を見る。状態の名前は `src/preview/previewBackend.ts` の `PREVIEW_STATES` に並べてある。何も取得せず、何も入れない。開発中だけ使え、本番のビルドには入らない。
+`bun run dev` を開き、`http://localhost:1420/?preview=<状態>&rows=<行の数>` を見る。状態の名前は `src/preview/previewBackend.ts` の `PREVIEW_STATES` に並べてある。`&own=<ランチャー自身の状態>`（`PREVIEW_OWN`）と `&checked=old`（前の日に確かめた）も付けられる。何も取得せず、何も入れない。開発中だけ使え、本番のビルドには入らない。
 
 実際の窓でも作り物の状態を出せる：`bun run tauri dev --config '{"build":{"devUrl":"http://localhost:1420/?preview=latest&rows=8"}}'`。Mac の画面は WebKit なので、ブラウザで見るときは Safari でも確かめる。
