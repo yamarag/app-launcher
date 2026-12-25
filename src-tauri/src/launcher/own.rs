@@ -49,6 +49,32 @@ pub trait SelfUpdater: Send + Sync {
     fn restart(&self);
 }
 
+/// Opens the replaced launcher a second time, in front. `request_restart` would open it with
+/// `open -g`, which leaves it behind the other windows. The caller ends this one.
+#[cfg(target_os = "macos")]
+pub(super) fn reopen(app: &tauri::AppHandle) -> std::io::Result<()> {
+    let program = std::env::current_exe()?;
+    let bundle = bundle_of(&program).ok_or(std::io::ErrorKind::NotFound)?;
+    // The new one would take this one for the launcher that is already open, and end.
+    tauri_plugin_single_instance::destroy(app);
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(bundle)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("open: {status}")))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_of(program: &std::path::Path) -> Option<&std::path::Path> {
+    let folder = program.parent()?;
+    let bundle = folder.parent()?.parent()?;
+    (folder.ends_with("Contents/MacOS") && bundle.extension()? == "app").then_some(bundle)
+}
+
 /// The state behind `OwnState`. `Book` makes sure that no app is installed at the same time.
 #[derive(Default)]
 pub(super) struct OwnUpdate {
@@ -128,5 +154,27 @@ impl OwnUpdate {
         self.job = None;
         self.placed = false;
         self.problem = Some(OwnProblem::UpdateFailed);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::path::Path;
+
+    use super::bundle_of;
+
+    #[test]
+    fn only_a_program_inside_an_app_has_a_bundle() {
+        for (program, bundle) in [
+            (
+                "/Applications/AppLauncher.app/Contents/MacOS/app-launcher",
+                Some("/Applications/AppLauncher.app"),
+            ),
+            ("/src-tauri/target/debug/app-launcher", None),
+            ("/Tools/Contents/MacOS/app-launcher", None),
+            ("app-launcher", None),
+        ] {
+            assert_eq!(bundle_of(Path::new(program)), bundle.map(Path::new));
+        }
     }
 }

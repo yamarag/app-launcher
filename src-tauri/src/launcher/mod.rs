@@ -107,6 +107,11 @@ impl SelfUpdater for GitHub {
     }
 
     fn restart(&self) {
+        #[cfg(target_os = "macos")]
+        match own::reopen(&self.app) {
+            Ok(()) => return self.app.exit(0),
+            Err(error) => eprintln!("cannot reopen the launcher in front: {error}"),
+        }
         self.app.request_restart();
     }
 }
