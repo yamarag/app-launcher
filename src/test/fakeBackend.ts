@@ -1,31 +1,7 @@
-import type { AppState, Backend, LauncherState } from "@/lib/backend";
+import type { Backend, LauncherState } from "@/lib/backend";
+import { launcherState } from "@/preview/sample";
 
-/** 0.1.1 が入っていて、0.2.0 に更新できる display-control */
-export function appState(changes: Partial<AppState> = {}): AppState {
-  return {
-    id: "display-control",
-    name: "ディスプレイ切り替え",
-    installed: "0.1.1",
-    latest: "0.2.0",
-    versions: ["0.2.0", "0.1.1", "0.1.0"],
-    versionsFailed: false,
-    situation: "updateAvailable",
-    job: null,
-    problem: null,
-    tried: null,
-    ...changes,
-  };
-}
-
-export function launcherState(changes: Partial<LauncherState> = {}): LauncherState {
-  return {
-    apps: [appState()],
-    version: "0.1.0",
-    checkedAt: null,
-    checking: false,
-    ...changes,
-  };
-}
+export { appState, launcherState } from "@/preview/sample";
 
 /** Rust につながらない `Backend`。状態の変化は `send` で起こす */
 export function fakeBackend(state: LauncherState = launcherState()) {

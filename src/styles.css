@@ -13,9 +13,12 @@
   --color-control: var(--control);
   --color-go: var(--go);
   --color-on-go: var(--on-go);
+  --color-shade: var(--shade);
 }
 
-:root {
+/* `::backdrop` が `:root` の値を受け継がない WebKit があるので、両方に書く */
+:root,
+::backdrop {
   color-scheme: light dark;
 
   --bg: #ffffff;
@@ -25,10 +28,13 @@
   --control: #7a918b;
   --go: #00735c;
   --on-go: #ffffff;
+  /* 確認が出ている間、後ろに重ねる */
+  --shade: rgb(20 48 43 / 0.4);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root,
+  ::backdrop {
     --bg: #10201d;
     --ink: #e3efec;
     --soft: #9bb5af;
@@ -36,6 +42,7 @@
     --control: #6c8a83;
     --go: #4fd1b0;
     --on-go: #06231c;
+    --shade: rgb(0 0 0 / 0.6);
   }
 }
 

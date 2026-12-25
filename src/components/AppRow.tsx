@@ -34,7 +34,8 @@ interface Props {
   busy: boolean;
   picked: string | undefined;
   onPick: (version: string) => void;
-  onInstall: (version: string) => void;
+  /** `button` は押したボタン。確認の後で戻る先にする */
+  onInstall: (version: string, button: HTMLButtonElement) => void;
   onOpen: () => void;
 }
 
@@ -57,7 +58,7 @@ export default function AppRow({ app, checking, busy, picked, onPick, onInstall,
       ref={row}
       tabIndex={-1}
       aria-labelledby={heading}
-      className="grid grid-cols-[40px_minmax(0,1fr)_118px_112px_52px] items-center gap-x-4 gap-y-0.5 border-b border-line py-3 last:border-b-0 focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-ink"
+      className="relative grid grid-cols-[40px_minmax(0,1fr)_118px_112px_52px] items-center gap-x-4 gap-y-0.5 border-b border-line py-3 last:border-b-0 focus-visible:outline-hidden focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:-inset-x-2.5 focus-visible:after:inset-y-1 focus-visible:after:rounded-md focus-visible:after:border-3 focus-visible:after:border-ink"
     >
       <span
         className={`col-start-1 row-span-2 row-start-1 size-[34px] ${app.installed === null ? "opacity-35" : ""}`}
@@ -94,7 +95,7 @@ export default function AppRow({ app, checking, busy, picked, onPick, onInstall,
           ref={keepPlace}
           type="button"
           aria-disabled={busy}
-          onClick={() => !busy && onInstall(version)}
+          onClick={(event) => !busy && onInstall(version, event.currentTarget)}
           className={`col-start-4 row-span-2 row-start-1 bg-go py-2 font-bold text-on-go aria-disabled:bg-transparent aria-disabled:ring-1 aria-disabled:ring-line aria-disabled:ring-inset ${buttonStyle}`}
         >
           {ACTION_LABELS[main]}

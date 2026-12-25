@@ -10,6 +10,11 @@ export const ACTION_LABELS: Record<Action, string> = {
   retry: "もう一度",
 };
 export const OPEN_LABEL = "開く";
+/** 前の版に戻す確認 */
+export const goBackTitle = (version: string) => `${version} に戻しますか？`;
+export const GO_BACK_WARNING = "新しい版で変わった設定やデータを、前の版が読めないことがあります。";
+export const CANCEL_LABEL = "やめる";
+export const CONFIRM_LABEL = "戻す";
 export const VERSIONS_FAILED = "前の版を読めませんでした";
 
 /** `CheckFailed` は、入っている版で文が変わるので、`describe` で作る */

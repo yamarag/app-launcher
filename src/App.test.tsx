@@ -20,6 +20,13 @@ const field = (name = NAME) => row(name).getByRole("combobox", { name: `${name}�
 const button = (label: string, name = NAME) => row(name).getByRole("button", { name: label });
 const pick = (version: string) => fireEvent.change(field(), { target: { value: version } });
 const press = (element: HTMLElement) => act(async () => void fireEvent.click(element));
+const dialog = <T extends HTMLElement = HTMLElement>() => screen.queryByRole<T>("dialog");
+const dialogButton = (label: string) => within(dialog()!).getByRole("button", { name: label });
+/** 選んでいる版へ戻すのを、確認まで通して始める */
+const goBack = async () => {
+  await press(button("この版に戻す"));
+  await press(dialogButton("戻す"));
+};
 const downloading = (percent: number | null) =>
   launcherState({
     apps: [appState({ job: { kind: "downloading", percent } }), other],
@@ -80,14 +87,152 @@ it("閉じるときは、受け取るのをやめる", async () => {
 it("「更新する」で、選んでいる版を入れる", async () => {
   const { backend } = await open();
   await press(button("更新する"));
+  expect(dialog()).not.toBeInTheDocument();
   expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith("display-control", "0.2.0");
 });
 
-it("「この版に戻す」は、そのまま入れる", async () => {
+it("「この版に戻す」は、確認してから入れる", async () => {
+  const { backend, send } = await open();
+  pick("0.1.0");
+  const pressed = button("この版に戻す");
+  await press(pressed);
+  expect(dialog()).toHaveAccessibleName(`${NAME} 0.1.0 に戻しますか？`);
+  expect(dialog()).toHaveAccessibleDescription(
+    "新しい版で変わった設定やデータを、前の版が読めないことがあります。",
+  );
+  expect(within(dialog()!).getByText("0.1.0 に戻しますか？")).toBeInTheDocument();
+  expect(dialogButton("やめる")).toHaveFocus();
+  expect(backend.installVersion).not.toHaveBeenCalled();
+
+  await press(dialogButton("戻す"));
+  expect(dialog()).not.toBeInTheDocument();
+  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith("display-control", "0.1.0");
+  expect(field()).toHaveValue("0.1.0");
+  expect(pressed).toHaveFocus();
+  // ボタンは入れ始めると消えるので、行に移る
+  act(() => send(downloading(null)));
+  expect(screen.getByRole("listitem", { name: NAME })).toHaveFocus();
+});
+
+it.each([
+  ["「やめる」", () => press(dialogButton("やめる"))],
+  ["Esc", () => act(async () => void fireEvent(dialog()!, new Event("cancel")))],
+  ["ブラウザが閉じた知らせ", () => act(async () => dialog<HTMLDialogElement>()!.close())],
+])("%s では入れず、押したボタンに戻る", async (_, cancel) => {
   const { backend } = await open();
   pick("0.1.0");
+  const pressed = button("この版に戻す");
+  await press(pressed);
+  await cancel();
+  expect(dialog()).not.toBeInTheDocument();
+  expect(backend.installVersion).not.toHaveBeenCalled();
+  expect(pressed).toHaveFocus();
+});
+
+it("開発中の二重の実行でも、確認はすぐに閉じない", async () => {
+  const fake = fakeBackend();
+  render(
+    <StrictMode>
+      <App backend={fake.backend} />
+    </StrictMode>,
+  );
+  await act(async () => {});
+  pick("0.1.0");
   await press(button("この版に戻す"));
+  expect(dialog()).toBeInTheDocument();
+});
+
+it("確認の外を押しても、閉じない", async () => {
+  await open();
+  pick("0.1.0");
+  await press(button("この版に戻す"));
+  await press(dialog()!);
+  expect(dialog()).toBeInTheDocument();
+});
+
+it("戻すのに失敗した後の「もう一度」でも、確認する", async () => {
+  const failed = appState({ problem: "downloadFailed", tried: "0.1.0" });
+  const { backend } = await open(launcherState({ apps: [failed] }));
+  await press(button("もう一度"));
+  expect(backend.installVersion).not.toHaveBeenCalled();
+  await press(dialogButton("戻す"));
   expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith("display-control", "0.1.0");
+});
+
+it("更新に失敗した後の「もう一度」と、「入れる」では、確認しない", async () => {
+  const failed = appState({ problem: "downloadFailed", tried: "0.2.0" });
+  const missing = appState({
+    id: "other",
+    name: "ほかのアプリ",
+    installed: null,
+    situation: "notInstalled",
+  });
+  const { backend } = await open(launcherState({ apps: [failed, missing] }));
+  await press(button("もう一度"));
+  fireEvent.change(field("ほかのアプリ"), { target: { value: "0.1.0" } });
+  await press(button("入れる", "ほかのアプリ"));
+  expect(dialog()).not.toBeInTheDocument();
+  expect(backend.installVersion.mock.calls).toEqual([
+    ["display-control", "0.2.0"],
+    ["other", "0.1.0"],
+  ]);
+});
+
+it.each([
+  ["入っている版が変わった", launcherState({ apps: [appState({ installed: "0.2.0" }), other] })],
+  [
+    "その版が選べなくなった",
+    launcherState({ apps: [appState({ versions: ["0.2.0", "0.1.1"] }), other] }),
+  ],
+  [
+    "この PC 向けの版がなくなった",
+    launcherState({ apps: [appState({ situation: "unsupported" }), other] }),
+  ],
+  [
+    "ほかのアプリを入れ始めた",
+    launcherState({
+      apps: [appState(), appState({ ...other, job: { kind: "downloading", percent: 0 } })],
+    }),
+  ],
+])("%sら、確認は入れずに閉じて、後でまた出ることもない", async (_, next) => {
+  const { backend, send } = await open(two);
+  pick("0.1.0");
+  await press(button("この版に戻す"));
+  await act(async () => send(next));
+  expect(dialog()).not.toBeInTheDocument();
+  act(() => send(two));
+  expect(dialog()).not.toBeInTheDocument();
+  expect(backend.installVersion).not.toHaveBeenCalled();
+});
+
+it("確認を閉じたときにボタンがなくなっていれば、行に移る", async () => {
+  const { send } = await open();
+  pick("0.1.0");
+  await press(button("この版に戻す"));
+  const gone = appState({ installed: "0.1.0", situation: "heldBack" });
+  await act(async () => send(launcherState({ apps: [gone] })));
+  expect(screen.getByRole("listitem", { name: NAME })).toHaveFocus();
+});
+
+it("確認が出ている間は、窓を 260px より低くしない", async () => {
+  await open();
+  const content = screen.getByRole("main").parentElement!;
+  expect(content).not.toHaveClass("min-h-[260px]");
+  pick("0.1.0");
+  await press(button("この版に戻す"));
+  expect(content).toHaveClass("min-h-[260px]");
+  await press(dialogButton("やめる"));
+  expect(content).not.toHaveClass("min-h-[260px]");
+});
+
+it("一覧が入りきらないときだけ、一覧をキーボードで選べる", async () => {
+  const { send } = await open();
+  const main = screen.getByRole("main");
+  expect(main).not.toHaveAttribute("tabindex");
+  vi.spyOn(main, "scrollHeight", "get").mockReturnValue(800);
+  vi.spyOn(main, "clientHeight", "get").mockReturnValue(400);
+  act(() => send(two));
+  expect(main).toHaveAttribute("tabindex", "0");
 });
 
 it("「開く」で開く。入っていなければ出さない", async () => {
@@ -133,7 +278,7 @@ it("版を選んだ後に状態が届いても、選んだ版が残る", async (
 it("入れ終わると、初めの版に戻る", async () => {
   const { send } = await open();
   pick("0.1.0");
-  await press(button("この版に戻す"));
+  await goBack();
   act(() => send(downloading(null)));
   expect(field()).toHaveValue("0.1.0");
   act(() =>
@@ -151,7 +296,7 @@ it("入れ終わると、初めの版に戻る", async () => {
 it("入れ替えの途中で入っている版が変わっても、入れている版を出し続ける", async () => {
   const { send } = await open();
   pick("0.1.0");
-  await press(button("この版に戻す"));
+  await goBack();
   const placed = appState({ installed: "0.1.0", job: { kind: "placing" } });
   act(() => send(launcherState({ apps: [placed] })));
   expect(field()).toHaveValue("0.1.0");
@@ -226,6 +371,7 @@ it("「もう一度」の間も、入れている版を出し続ける", async (
   const failed = appState({ problem: "downloadFailed", tried: "0.1.0" });
   const { send, backend } = await open(launcherState({ apps: [failed] }));
   await press(button("もう一度"));
+  await press(dialogButton("戻す"));
   expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith("display-control", "0.1.0");
   act(() => send(downloading(0)));
   expect(field()).toHaveValue("0.1.0");

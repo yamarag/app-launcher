@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- ランチャーの絵の元。直したら `bun run tauri icon src-tauri/icons/icon.svg` で書き出し直す。
+       周りの余白は macOS のアプリの絵に合わせる（824 の角丸を中央に置く） -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#00735c"/>
+  <g fill="#ffffff">
+    <rect x="232" y="262" width="112" height="112" rx="28"/>
+    <rect x="408" y="262" width="384" height="112" rx="28"/>
+    <rect x="232" y="456" width="112" height="112" rx="28"/>
+    <rect x="408" y="456" width="384" height="112" rx="28"/>
+    <rect x="232" y="650" width="112" height="112" rx="28"/>
+    <rect x="408" y="650" width="384" height="112" rx="28"/>
+  </g>
+</svg>
