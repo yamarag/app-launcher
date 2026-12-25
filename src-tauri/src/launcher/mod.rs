@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -29,6 +29,8 @@ use book::{Book, LauncherState, Problem};
 const STATE_CHANGED: &str = "state-changed";
 /// How often it looks whether a check is due.
 const WATCH_INTERVAL: Duration = Duration::from_secs(60);
+/// How long the launcher stays when it has to end while an app is being replaced.
+const EXIT_LIMIT: Duration = Duration::from_secs(60);
 
 /// Where the releases come from. The tests have one without a network.
 pub trait Source: Send + Sync {
@@ -73,11 +75,14 @@ impl Source for GitHub {
     }
 }
 
+/// The order of the locks: `reading` or `avoided` first, then `shared`, never the reverse.
 pub struct Launcher<S, M> {
     catalog: &'static [ManagedApp],
     /// Held only for a moment, never during a request, a reading or an install, because the
     /// main thread takes it too.
     shared: Mutex<Shared>,
+    /// Wakes whoever waits for a change of `shared`.
+    changed: Condvar,
     /// Held from reading what is installed until the state has it, so that an older reading
     /// never replaces a newer one.
     reading: Mutex<()>,
@@ -109,6 +114,7 @@ impl<S: Source, M: Machine> Launcher<S, M> {
         Self {
             catalog,
             shared: Mutex::new(Shared { book, told, window }),
+            changed: Condvar::new(),
             reading: Mutex::new(()),
             avoided: Mutex::new(avoided),
             source,
@@ -124,6 +130,23 @@ impl<S: Source, M: Machine> Launcher<S, M> {
         lock(&self.shared).book.may_quit()
     }
 
+    /// Lets what is being placed end, with opening the app again, and saves the settings.
+    /// Placing does not need the main thread, which waits here.
+    fn before_exit(&self, limit: Duration) {
+        let mut shared = lock(&self.shared);
+        shared.book.quit();
+        let (shared, waited) = self
+            .changed
+            .wait_timeout_while(shared, limit, |shared| shared.book.is_placing())
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(shared);
+        if waited.timed_out() {
+            eprintln!("quitting before the install has ended");
+        }
+        // The thread of an install that has just ended may not have saved it yet.
+        self.save_avoided();
+    }
+
     /// Changes the state, and tells the window when something that it shows is different.
     fn change<T>(&self, change: impl FnOnce(&mut Book) -> T) -> T {
         let mut shared = lock(&self.shared);
@@ -133,6 +156,7 @@ impl<S: Source, M: Machine> Launcher<S, M> {
             shared.told = state.clone();
             // It fails only when nobody listens any more.
             let _ = shared.window.send(state);
+            self.changed.notify_all();
         }
         result
     }
@@ -297,12 +321,6 @@ pub fn start(app: &App) -> tauri::Result<()> {
         }
     });
 
-    #[cfg(target_os = "macos")]
-    {
-        let launcher = launcher.clone();
-        quitting::ask_first(move || launcher.may_quit());
-    }
-
     thread::spawn(move || {
         loop {
             launcher.check(false);
@@ -321,8 +339,8 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
             ..
         } if !launcher.may_quit() => api.prevent_close(),
         RunEvent::ExitRequested { api, .. } if !launcher.may_quit() => api.prevent_exit(),
-        // It may be closed right after an install, before the thread has saved it.
-        RunEvent::Exit => launcher.save_avoided(),
+        // The only event for ⌘Q, the Dock and a logout, and too late to refuse.
+        RunEvent::Exit => launcher.before_exit(EXIT_LIMIT),
         _ => {}
     }
 }
@@ -339,9 +357,10 @@ pub fn check_now(launcher: State<'_, Current>) {
 
 #[tauri::command]
 pub fn install_version(launcher: State<'_, Current>, id: String, version: String) {
-    // Only versions that can be read are ever offered.
-    if let Ok(version) = Version::parse(&version) {
-        in_background(&launcher, move |launcher| launcher.install(&id, &version));
+    match Version::parse(&version) {
+        Ok(version) => in_background(&launcher, move |launcher| launcher.install(&id, &version)),
+        // Only versions that can be read are ever offered.
+        Err(error) => eprintln!("cannot install {id} {version:?}: {error}"),
     }
 }
 
@@ -364,108 +383,13 @@ fn in_background(
     thread::spawn(move || work(&launcher));
 }
 
-/// ⌘Q, the Dock and a logout send `terminate:` to the application. Tauri has no event for
-/// that before it is too late (`RunEvent::ExitRequested` does not come), so the delegate that
-/// Tauri made gets the method with which macOS asks first.
-#[cfg(target_os = "macos")]
-mod quitting {
-    use std::ffi::CStr;
-    use std::sync::OnceLock;
-
-    use objc2::ffi::class_addMethod;
-    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
-    use objc2::{MainThreadMarker, sel};
-    use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
-
-    static MAY_QUIT: OnceLock<Box<dyn Fn() -> bool + Send + Sync>> = OnceLock::new();
-
-    /// An unsigned integer; the object, the selector and the sender.
-    const TYPES: &CStr = c"Q@:@";
-
-    /// Must run in the main thread, after Tauri has made the application.
-    pub fn ask_first(may_quit: impl Fn() -> bool + Send + Sync + 'static) {
-        let _ = MAY_QUIT.set(Box::new(may_quit));
-        let added = MainThreadMarker::new()
-            .and_then(|main_thread| NSApplication::sharedApplication(main_thread).delegate())
-            .is_some_and(|delegate| {
-                let delegate: &AnyObject = (*delegate).as_ref();
-                add_to(delegate.class())
-            });
-        if !added {
-            eprintln!("quitting cannot be stopped while an app is being replaced");
-        }
-    }
-
-    type ShouldTerminate =
-        extern "C-unwind" fn(&AnyObject, Sel, *const AnyObject) -> NSApplicationTerminateReply;
-
-    /// `false` when the class has the method already.
-    fn add_to(class: &AnyClass) -> bool {
-        // SAFETY: The function has the signature that `TYPES` says, which is the one of
-        // `applicationShouldTerminate:`. The runtime locks the class while it changes it.
-        unsafe {
-            class_addMethod(
-                std::ptr::from_ref(class).cast_mut(),
-                sel!(applicationShouldTerminate:),
-                std::mem::transmute::<ShouldTerminate, Imp>(should_terminate),
-                TYPES.as_ptr(),
-            )
-            .as_bool()
-        }
-    }
-
-    extern "C-unwind" fn should_terminate(
-        _: &AnyObject,
-        _: Sel,
-        _: *const AnyObject,
-    ) -> NSApplicationTerminateReply {
-        if MAY_QUIT.get().is_none_or(|may_quit| may_quit()) {
-            NSApplicationTerminateReply::TerminateNow
-        } else {
-            NSApplicationTerminateReply::TerminateCancel
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        use objc2::runtime::{ClassBuilder, NSObject};
-        use objc2::{ClassType, msg_send, rc::Retained};
-
-        use super::*;
-
-        #[test]
-        fn macos_gets_the_answer_of_the_launcher() {
-            static ALLOWED: AtomicBool = AtomicBool::new(false);
-            let class = ClassBuilder::new(c"DelegateForTest", NSObject::class())
-                .unwrap()
-                .register();
-            assert!(add_to(class));
-            assert!(!add_to(class), "only once");
-            let _ = MAY_QUIT.set(Box::new(|| ALLOWED.load(Ordering::SeqCst)));
-
-            // SAFETY: The class has no state, and `new` and the method have these signatures.
-            let answer = || unsafe {
-                let delegate: Retained<NSObject> = msg_send![class, new];
-                let sender: *const AnyObject = std::ptr::null();
-                let answer: NSApplicationTerminateReply =
-                    msg_send![&delegate, applicationShouldTerminate: sender];
-                answer
-            };
-            assert_eq!(answer(), NSApplicationTerminateReply::TerminateCancel);
-            ALLOWED.store(true, Ordering::SeqCst);
-            assert_eq!(answer(), NSApplicationTerminateReply::TerminateNow);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Barrier;
     use std::sync::mpsc::Receiver;
+    use std::time::Instant;
 
     use tempfile::{TempDir, tempdir};
 
@@ -475,6 +399,8 @@ mod tests {
     use crate::status::Situation;
 
     const ID: &str = "display-control";
+    /// A limit that is never reached.
+    const LONG: Duration = Duration::from_secs(60);
 
     type Progress<'a> = &'a mut dyn FnMut(u64, Option<u64>);
     type Download = Box<dyn Fn(Progress) -> Result<Vec<u8>, FetchProblem> + Send + Sync>;
@@ -862,6 +788,75 @@ mod tests {
         });
 
         assert_eq!(*lock(&launcher.machine.installed), Some(version("0.1.1")));
+    }
+
+    #[test]
+    fn the_exit_waits_only_while_placing() {
+        let trial = Trial::new(Some("0.2.0")).checked();
+        let start = Instant::now();
+        trial.launcher.before_exit(LONG);
+        assert!(start.elapsed() < LONG);
+
+        let barrier = Arc::new(Barrier::new(2));
+        let in_download = barrier.clone();
+        let trial = Trial::new(Some("0.1.1"))
+            .on_download(move |_| {
+                in_download.wait();
+                in_download.wait();
+                Ok(Vec::new())
+            })
+            .checked();
+        let launcher = &trial.launcher;
+        thread::scope(|scope| {
+            scope.spawn(|| launcher.install(ID, &version("0.2.0")));
+            barrier.wait();
+            let start = Instant::now();
+            launcher.before_exit(LONG);
+            let waited = start.elapsed();
+            barrier.wait();
+            assert!(waited < LONG);
+        });
+        assert_eq!(trial.app().installed.as_deref(), Some("0.1.1"));
+    }
+
+    #[test]
+    fn the_exit_waits_until_the_install_has_ended() {
+        let barrier = Arc::new(Barrier::new(2));
+        let in_place = barrier.clone();
+        let trial = Trial::new(Some("0.2.0"))
+            .on_place(move || {
+                in_place.wait();
+                in_place.wait();
+                Ok(())
+            })
+            .checked();
+        let (launcher, settings) = (&trial.launcher, &trial.settings);
+        let (ended, end) = mpsc::channel();
+
+        thread::scope(|scope| {
+            scope.spawn(|| launcher.install(ID, &version("0.1.1")));
+            barrier.wait();
+
+            // It gives up at the limit.
+            launcher.before_exit(Duration::from_millis(1));
+            let job = launcher.state().apps[0].job;
+
+            scope.spawn(|| {
+                launcher.before_exit(LONG);
+                let saved = Avoided::load(settings.clone()).get(ID).cloned();
+                ended.send((launcher.state(), saved)).unwrap();
+            });
+            let early = end.recv_timeout(Duration::from_millis(100));
+            // Before the assertions, so that a failed one does not leave the thread waiting.
+            barrier.wait();
+
+            assert_eq!(job, Some(Job::Placing));
+            assert!(early.is_err(), "it did not wait");
+            let (state, saved) = end.recv().unwrap();
+            assert_eq!(state.apps[0].job, None);
+            assert_eq!(state.apps[0].installed.as_deref(), Some("0.1.1"));
+            assert_eq!(saved, Some(version("0.2.0")));
+        });
     }
 
     #[test]

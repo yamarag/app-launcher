@@ -204,6 +204,10 @@ impl Book {
         if installed.is_some() && installed >= app.avoided {
             app.avoided = None;
         }
+        // The version arrived after all, so there is nothing to try again.
+        if installed.is_some() && matches!(&app.problem, Some((_, tried)) if *tried == installed) {
+            app.problem = None;
+        }
         app.installed = installed;
     }
 
@@ -316,8 +320,12 @@ impl Book {
         let Some(app) = self.app_mut(install.id) else {
             return;
         };
+        let arrived = app.installed.as_ref() == Some(&install.version);
         match result {
-            Ok(Outcome::Placed) => {
+            // What is installed counts, not how it got there: an installer can outlive its
+            // limit and still finish.
+            Err(problem) if !arrived => app.problem = Some((problem, Some(install.version))),
+            Ok(Outcome::Placed) | Err(_) => {
                 if let (Some(installed), Latest::Known(latest)) = (&app.installed, install.latest)
                     && *installed < latest
                 {
@@ -325,7 +333,6 @@ impl Book {
                 }
             }
             Ok(Outcome::ChangedMeanwhile) => {}
-            Err(problem) => app.problem = Some((problem, Some(install.version))),
         }
     }
 
@@ -349,12 +356,26 @@ impl Book {
     /// Whether the launcher may close now. After a `true` nothing is placed any more, so that
     /// placing cannot begin between the answer and the end of the launcher.
     pub fn may_quit(&mut self) -> bool {
-        let placing = self
-            .install
+        if self.is_placing() {
+            return false;
+        }
+        self.quit();
+        true
+    }
+
+    /// The launcher ends, whatever `may_quit` says. What is being placed is the last.
+    ///
+    /// `quitting` is never reset: a launcher that may close does close, because nothing else
+    /// can stop it. So the window must not listen for `tauri://close-requested`, with which
+    /// it could stay open, and then nothing could be installed any more.
+    pub fn quit(&mut self) {
+        self.quitting = true;
+    }
+
+    pub fn is_placing(&self) -> bool {
+        self.install
             .as_ref()
-            .is_some_and(|install| install.job == Job::Placing);
-        self.quitting |= !placing;
-        !placing
+            .is_some_and(|install| install.job == Job::Placing)
     }
 
     fn job(&self, id: &str) -> Option<Job> {
@@ -683,6 +704,37 @@ mod tests {
     }
 
     #[test]
+    fn a_problem_goes_away_when_the_version_arrives_after_all() {
+        let mut book = book_with(Some("0.1.0"));
+        fail(&mut book, "0.2.0", Problem::CloseFailed);
+
+        // The app updated itself, but not to the version of the failed install.
+        book.installed_read("one", Some(version("0.1.1")));
+        assert_eq!(one(&book).problem, Some(Problem::CloseFailed));
+        assert_eq!(one(&book).tried.as_deref(), Some("0.2.0"));
+
+        book.installed_read("one", Some(version("0.2.0")));
+        assert_eq!(one(&book).problem, None);
+        assert_eq!(one(&book).tried, None);
+    }
+
+    #[test]
+    fn an_install_that_reached_its_version_has_not_failed() {
+        let mut book = book_with(Some("0.2.0"));
+
+        assert!(book.begin_install("one", &version("0.1.1")));
+        assert!(book.start_placing());
+        // The installer outlived its limit, but finished before the reading.
+        book.installed_read("one", Some(version("0.1.1")));
+        book.finish_install(Err(Problem::PlaceFailed));
+
+        assert_eq!(one(&book).problem, None);
+        assert_eq!(one(&book).tried, None);
+        assert_eq!(book.avoided("one"), Some(&version("0.2.0")));
+        assert_eq!(one(&book).situation, Situation::HeldBack);
+    }
+
+    #[test]
     fn a_check_leaves_other_problems_and_installs_alone() {
         let mut book = book_with(Some("0.1.1"));
         fail(&mut book, "0.2.0", Problem::BadSignature);
@@ -778,6 +830,24 @@ mod tests {
         assert!(book.may_quit(), "closing works while downloading");
         assert!(!book.start_placing());
         assert!(book.may_quit());
+    }
+
+    #[test]
+    fn what_is_being_placed_is_the_last_when_the_launcher_ends() {
+        let mut book = book_with(Some("0.1.1"));
+        assert!(!book.is_placing());
+        assert!(book.begin_install("one", &version("0.2.0")));
+        assert!(!book.is_placing());
+        assert!(book.start_placing());
+
+        book.quit();
+        assert!(book.is_placing());
+        book.installed_read("one", Some(version("0.2.0")));
+        book.finish_install(Ok(Outcome::Placed));
+        assert!(!book.is_placing());
+
+        assert!(book.begin_install("one", &version("0.1.1")));
+        assert!(!book.start_placing());
     }
 
     #[test]
