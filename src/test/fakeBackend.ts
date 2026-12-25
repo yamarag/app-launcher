@@ -1,7 +1,7 @@
 import type { Backend, LauncherState } from "@/lib/backend";
 import { launcherState } from "@/preview/sample";
 
-export { appState, launcherState } from "@/preview/sample";
+export { appState, launcherState, ownState } from "@/preview/sample";
 
 /** Rust につながらない `Backend`。状態の変化は `send` で起こす */
 export function fakeBackend(state: LauncherState = launcherState()) {
@@ -11,6 +11,7 @@ export function fakeBackend(state: LauncherState = launcherState()) {
     checkNow: vi.fn<Backend["checkNow"]>(async () => {}),
     installVersion: vi.fn<Backend["installVersion"]>(async () => {}),
     openApp: vi.fn<Backend["openApp"]>(async () => {}),
+    updateLauncher: vi.fn<Backend["updateLauncher"]>(async () => {}),
     refreshInstalled: vi.fn<Backend["refreshInstalled"]>(async () => {}),
     onStateChanged: vi.fn<Backend["onStateChanged"]>((listener) => {
       listeners.add(listener);

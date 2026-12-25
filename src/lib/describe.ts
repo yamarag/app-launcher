@@ -35,13 +35,16 @@ export function compareVersions(a: string, b: string): number {
   return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
 }
 
+/** `percent` は、サーバーが大きさを言わなければ `null` */
+export function downloadingText(percent: number | null): string {
+  return percent === null ? "取得しています…" : `取得しています ${percent}%`;
+}
+
 /** 状態の文 */
 export function describe(app: AppState, checking: boolean): string {
   const { installed, latest, job, problem, situation } = app;
   if (job?.kind === "placing") return "入れ替えています…";
-  if (job) {
-    return job.percent === null ? "取得しています…" : `取得しています ${job.percent}%`;
-  }
+  if (job) return downloadingText(job.percent);
 
   const rechecking = situation === "unknown" && checking;
   if (problem && problem !== "checkFailed") return PROBLEMS[problem];
@@ -111,14 +114,14 @@ export function launcherLabel(version: string): string {
   return `AppLauncher ${version}`;
 }
 
-/** 時刻は、この PC の時間帯の24時間表記。今日でなければ、日付も付ける */
+/** 時刻は、この PC の時間帯の24時間表記。今日でなければ、日付を付ける */
 export function checkedText(checkedAt: number | null, now: number): string | null {
   if (checkedAt === null) return null;
   const date = new Date(checkedAt);
   const time = `${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")}`;
   const today = date.toDateString() === new Date(now).toDateString();
-  const day = today ? "" : `${date.getMonth() + 1}月${date.getDate()}日 `;
-  return `${day}${time} に確かめました`;
+  // 日付も「に確かめました」も付けると、ランチャーの更新の文と並んだときに窓からはみ出す
+  return today ? `${time} に確かめました` : `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
 }
 
 export function checkLabel(checking: boolean): string {

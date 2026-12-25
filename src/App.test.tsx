@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import App from "./App";
-import type { LauncherState } from "./lib/backend";
-import { appState, fakeBackend, launcherState } from "./test/fakeBackend";
+import type { LauncherState, OwnState } from "./lib/backend";
+import { appState, fakeBackend, launcherState, ownState } from "./test/fakeBackend";
 
 const NAME = "ディスプレイ切り替え";
 const other = appState({ id: "other", name: "ほかのアプリ" });
@@ -484,6 +484,59 @@ it("いちばん下に、版と確かめた時刻と「今すぐ確かめる」�
   expect(check).toHaveFocus();
   await press(check);
   expect(backend.checkNow).toHaveBeenCalledOnce();
+});
+
+/** ランチャー自身の新しい版が出ている */
+const offered = (changes: Partial<OwnState> = {}, app = appState()) =>
+  launcherState({ apps: [app], own: ownState({ newVersion: "0.2.0", ...changes }) });
+const ownUpdate = () => within(screen.getByRole("group", { name: "AppLauncher の更新" }));
+
+it("ランチャーの新しい版を、いちばん下から入れる", async () => {
+  const { backend, send } = await open();
+  expect(within(screen.getByRole("contentinfo")).getAllByRole("button")).toHaveLength(1);
+
+  act(() => send(offered()));
+  expect(ownUpdate().getByText("新しい版 0.2.0")).toHaveAttribute("aria-live", "polite");
+  await press(ownUpdate().getByRole("button", { name: "更新する" }));
+  expect(backend.updateLauncher).toHaveBeenCalledOnce();
+});
+
+it("アプリを入れている間は、ランチャーを更新できない", async () => {
+  const job = { kind: "downloading", percent: null } as const;
+  const { backend } = await open(offered({}, appState({ job })));
+  const update = ownUpdate().getByRole("button", { name: "更新する" });
+  expect(update).toHaveAttribute("aria-disabled", "true");
+  await press(update);
+  expect(backend.updateLauncher).not.toHaveBeenCalled();
+});
+
+it("ランチャーを更新している間は、アプリを入れられず、開くことはできる", async () => {
+  const { backend, send } = await open(offered());
+  const update = ownUpdate().getByRole("button", { name: "更新する" });
+  update.focus();
+  act(() => send(offered({ job: { kind: "downloading", percent: 62 } })));
+
+  expect(ownUpdate().getByRole("button")).toBe(update);
+  expect(update).toHaveFocus();
+  expect(update).toHaveAttribute("aria-disabled", "true");
+  await press(update);
+  expect(backend.updateLauncher).not.toHaveBeenCalled();
+  expect(ownUpdate().getByText("62%")).toHaveAttribute("aria-hidden", "true");
+
+  expect(button("更新する")).toHaveAttribute("aria-disabled", "true");
+  await press(button("更新する"));
+  expect(backend.installVersion).not.toHaveBeenCalled();
+  await press(button("開く"));
+  expect(backend.openApp).toHaveBeenCalledOnce();
+});
+
+it("ランチャーの更新が始まると、前の版に戻す確認は閉じる", async () => {
+  const { send } = await open(offered());
+  pick("0.1.0");
+  await press(button("この版に戻す"));
+  expect(dialog()).toBeInTheDocument();
+  act(() => send(offered({ job: { kind: "placing" } })));
+  expect(dialog()).not.toBeInTheDocument();
 });
 
 it("コマンドや状態の取得の失敗は、記録するだけにする", async () => {

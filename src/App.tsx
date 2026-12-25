@@ -21,7 +21,9 @@ export default function App({ backend = tauriBackend }: { backend?: Backend }) {
   const [asking, setAsking] = useState<Asking | null>(null);
   const main = useRef<HTMLElement>(null);
   const scrolls = useOverflows(main, state);
-  const busy = state?.apps.some((app) => app.job !== null) ?? false;
+  // アプリを入れるのと、ランチャー自身の更新は、同時に1つだけ
+  const busy =
+    state !== null && (state.own.job !== null || state.apps.some((app) => app.job !== null));
 
   const askedApp = state?.apps.find((app) => app.id === asking?.id);
   const stillAsked =
@@ -86,9 +88,12 @@ export default function App({ backend = tauriBackend }: { backend?: Backend }) {
       {state && (
         <Footer
           version={state.version}
+          own={state.own}
           checkedAt={state.checkedAt}
           checking={state.checking}
           now={receivedAt}
+          busy={busy}
+          onUpdate={() => void backend.updateLauncher().catch(console.error)}
           onCheck={() => void backend.checkNow().catch(console.error)}
         />
       )}
