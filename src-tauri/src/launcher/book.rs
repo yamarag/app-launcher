@@ -135,6 +135,7 @@ struct App {
 struct Tried {
     version: Version,
     from: Option<Version>,
+    /// The newest that could be picked, when the latest version was not known.
     latest: Latest,
 }
 
@@ -364,7 +365,13 @@ impl Book {
             tried: Tried {
                 version: version.clone(),
                 from: app.installed.clone(),
-                latest: app.latest.clone(),
+                latest: match &app.latest {
+                    Latest::Unknown => app
+                        .offered()
+                        .last()
+                        .map_or(Latest::Unknown, |&newest| Latest::Known(newest.clone())),
+                    latest => latest.clone(),
+                },
             },
             job: Job::Downloading { percent: None },
         });
@@ -556,7 +563,7 @@ impl App {
         };
         // Trying again would now go to a version that is no longer the one to choose.
         if let Some((_, Some(tried))) = &self.problem
-            && tried.latest != Latest::Unknown
+            && self.latest != Latest::Unknown
             && tried.latest != self.latest
         {
             self.problem = None;
@@ -1115,6 +1122,26 @@ mod tests {
             check(&mut book, false, Some(latest), None);
             assert_eq!(one(&book).problem, None, "{latest}");
             assert_eq!(one(&book).tried, None);
+        }
+    }
+
+    #[test]
+    fn a_failure_from_before_the_latest_was_known_goes_away_with_a_newer_one() {
+        for (latest, problem) in [
+            // It was the newest that could be picked, so nothing has changed.
+            ("0.2.0", Some(Problem::DownloadFailed)),
+            ("0.3.0", None),
+        ] {
+            for tried in ["0.2.0", "0.1.0"] {
+                let mut book = new_book();
+                check(&mut book, false, None, Some(&["0.2.0", "0.1.0"]));
+                fail(&mut book, tried, Problem::DownloadFailed);
+                check(&mut book, false, None, Some(&["0.2.0", "0.1.0"]));
+                assert_eq!(one(&book).problem, Some(Problem::DownloadFailed));
+
+                check(&mut book, false, Some(latest), None);
+                assert_eq!(one(&book).problem, problem, "{tried}, then {latest}");
+            }
         }
     }
 
