@@ -58,7 +58,9 @@ fn runs_file(pid: Pid, wanted: &Path) -> bool {
     let (Ok(running), Ok(wanted)) = (path.metadata(), wanted.metadata()) else {
         return false;
     };
-    running.ino() == wanted.ino() && (running.dev() == wanted.dev() || is_translocated(&path))
+    // The numbers of the files are unique only within one volume.
+    let volume = translocated_from(&path).unwrap_or(running.dev());
+    running.ino() == wanted.ino() && volume == wanted.dev()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -80,26 +82,36 @@ fn current_path(pid: Pid) -> Option<PathBuf> {
     (!path.is_empty()).then(|| OsString::from_vec(path).into())
 }
 
-/// Whether macOS shows the app at a temporary place (App Translocation), as it does with one
-/// that was downloaded and not moved in Finder. That place is a volume of its own, in which
-/// the files keep their numbers.
+/// The volume the app is really on, when macOS shows it at a temporary place (App
+/// Translocation), as it does with one that was downloaded and not moved in Finder. That place
+/// is a volume of its own, in which the files keep their numbers.
 #[cfg(target_os = "macos")]
-fn is_translocated(path: &Path) -> bool {
-    use std::ffi::{CStr, CString};
+fn translocated_from(path: &Path) -> Option<u64> {
+    use std::ffi::{CStr, CString, OsStr};
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
 
-    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: every field is a number or an array of numbers, for which zero is a value.
-    let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
+    let mut place: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `path` ends with NUL, and both live until the call returns.
-    if unsafe { libc::statfs(path.as_ptr(), &mut volume) } != 0 {
-        return false;
+    if unsafe { libc::statfs(path.as_ptr(), &mut place) } != 0 {
+        return None;
     }
-    // SAFETY: the system ends the name with NUL.
-    let kind = unsafe { CStr::from_ptr(volume.f_fstypename.as_ptr()) };
-    kind == c"nullfs"
+    // SAFETY: the system ends both names with NUL.
+    let (kind, app) = unsafe {
+        (
+            CStr::from_ptr(place.f_fstypename.as_ptr()),
+            CStr::from_ptr(place.f_mntfromname.as_ptr()),
+        )
+    };
+    if kind != c"nullfs" {
+        return None;
+    }
+    // The app may have been renamed since then, but its folder is still there.
+    let app = Path::new(OsStr::from_bytes(app.to_bytes()));
+    let found = app.ancestors().find_map(|path| path.metadata().ok())?;
+    Some(found.dev())
 }
 
 fn list(kind: ProcessRefreshKind) -> Result<System, Unknown> {
