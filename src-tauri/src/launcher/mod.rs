@@ -228,8 +228,14 @@ impl<S: Source + SelfUpdater, M: Machine> Launcher<S, M> {
     fn save_avoided(&self) {
         let mut avoided = lock(&self.avoided);
         for app in self.catalog {
-            let version = lock(&self.shared).book.avoided(app.id).cloned();
-            if let Err(error) = avoided.set(app.id, version) {
+            let (version, rollback) = {
+                let book = &lock(&self.shared).book;
+                (
+                    book.avoided(app.id).cloned(),
+                    book.rollback(app.id).cloned(),
+                )
+            };
+            if let Err(error) = avoided.set(app.id, version, rollback) {
                 eprintln!("cannot save the settings: {error}");
             }
         }
@@ -362,6 +368,8 @@ impl<S: Source + SelfUpdater, M: Machine> Launcher<S, M> {
             // The launcher is quitting, so nobody sees this.
             return Err(Problem::PlaceFailed);
         }
+        // An installer can outlive the launcher.
+        self.save_avoided();
         Ok(installer::install(
             &self.machine,
             app,
@@ -663,12 +671,20 @@ mod tests {
         launcher: Launcher<FakeSource, FakeMachine>,
         window: Receiver<LauncherState>,
         settings: PathBuf,
-        _folder: TempDir,
+        folder: TempDir,
     }
 
     impl Trial {
         fn new(installed: Option<&str>) -> Self {
-            let folder = tempdir().unwrap();
+            Self::with_settings_in(tempdir().unwrap(), installed)
+        }
+
+        /// The launcher was closed and opened again. Meanwhile the app came to `installed`.
+        fn reopened(self, installed: Option<&str>) -> Self {
+            Self::with_settings_in(self.folder, installed)
+        }
+
+        fn with_settings_in(folder: TempDir, installed: Option<&str>) -> Self {
             let settings = folder.path().join("settings.json");
             let (sender, window) = mpsc::channel();
             let source = FakeSource {
@@ -690,7 +706,7 @@ mod tests {
                 launcher: Launcher::new(CATALOG, "0.1.0".into(), avoided, source, machine, sender),
                 window,
                 settings,
-                _folder: folder,
+                folder,
             }
         }
 
@@ -973,6 +989,49 @@ mod tests {
         trial.launcher.refresh_installed();
 
         assert_eq!(trial.app().problem, None);
+        assert_eq!(trial.app().situation, Situation::HeldBack);
+        assert_eq!(trial.saved(), Some(version("0.2.0")));
+    }
+
+    #[test]
+    fn an_older_version_that_arrives_while_the_launcher_is_closed_counts() {
+        let trial = Trial::new(Some("0.2.0"))
+            .on_place(|| Err(InstallProblem::PlaceFailed))
+            .checked();
+        trial.install("0.1.1");
+
+        // The installer ends before the launcher is opened again.
+        let trial = trial.reopened(Some("0.1.1")).checked();
+        assert_eq!(trial.app().situation, Situation::HeldBack);
+        assert_eq!(trial.saved(), Some(version("0.2.0")));
+
+        // It counts once.
+        let trial = trial.reopened(Some("0.2.0")).checked();
+        assert_eq!(trial.saved(), None);
+        let trial = trial.reopened(Some("0.1.1")).checked();
+        assert_eq!(trial.app().situation, Situation::UpdateAvailable);
+    }
+
+    #[test]
+    fn an_installer_that_outlives_a_killed_launcher_counts() {
+        let trial = Trial::new(Some("0.2.0"));
+        let (settings, then) = (
+            trial.settings.clone(),
+            trial.settings.with_extension("then"),
+        );
+        let (from, to) = (settings.clone(), then.clone());
+        let trial = trial
+            .on_place(move || {
+                fs::copy(&from, &to).expect("the settings are saved before");
+                Ok(())
+            })
+            .checked();
+        trial.install("0.1.1");
+        // As if the launcher had ended while the installer was at work.
+        fs::rename(then, settings).unwrap();
+
+        let trial = trial.reopened(Some("0.1.1")).checked();
+
         assert_eq!(trial.app().situation, Situation::HeldBack);
         assert_eq!(trial.saved(), Some(version("0.2.0")));
     }

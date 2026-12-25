@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use semver::Version;
 use serde::Serialize;
 
-use crate::avoided::Avoided;
+use crate::avoided::{Avoided, Rollback};
 use crate::catalog::ManagedApp;
 use crate::installer::{InstallProblem, Outcome};
 use crate::releases::{FetchProblem, Versions};
@@ -125,14 +125,16 @@ struct App {
     list_complete: bool,
     list_failed: bool,
     avoided: Option<Version>,
+    /// Stays, whatever the row tells, until its version arrives or another install begins.
+    rollback: Option<Rollback>,
     /// With the install that failed, if it was one.
     problem: Option<(Problem, Option<Tried>)>,
 }
 
-/// An install that failed. Its version may still arrive: an installer can outlive its limit.
+/// An install, with what was true when the button was pressed.
 struct Tried {
     version: Version,
-    /// The latest version when the button was pressed.
+    from: Option<Version>,
     latest: Latest,
 }
 
@@ -141,6 +143,8 @@ struct Check {
     asked: bool,
     latest: BTreeSet<&'static str>,
     lists: BTreeSet<&'static str>,
+    /// The apps that could not be opened since this check began.
+    open_failed: BTreeSet<&'static str>,
     /// There was an answer for the launcher itself.
     own: bool,
 }
@@ -148,9 +152,7 @@ struct Check {
 /// The install that is running. There is only one place for it, so there is only one.
 struct Install {
     id: &'static str,
-    version: Version,
-    /// The latest version when the button was pressed.
-    latest: Latest,
+    tried: Tried,
     job: Job,
 }
 
@@ -166,6 +168,7 @@ impl Book {
             list_complete: false,
             list_failed: false,
             avoided: avoided.get(managed.id).cloned(),
+            rollback: avoided.rollback(managed.id).cloned(),
             problem: None,
         });
         Self {
@@ -223,20 +226,30 @@ impl Book {
         self.app(id)?.avoided.as_ref()
     }
 
+    pub fn rollback(&self, id: &str) -> Option<&Rollback> {
+        self.app(id)?.rollback.as_ref()
+    }
+
     /// Takes what is installed now, whoever installed it.
     pub fn installed_read(&mut self, id: &str, installed: Option<Version>) {
+        // Who brought the version is known only when the install has ended.
+        let installing = self.job(id).is_some();
         let Some(app) = self.app_mut(id) else { return };
         if installed.is_some() && installed >= app.avoided {
             app.avoided = None;
         }
+        let changed = app.installed != installed;
         app.installed = installed;
-        // The version arrived after all, so there is nothing to try again.
-        if let Some((_, Some(tried))) = &app.problem
-            && app.installed.as_ref() == Some(&tried.version)
-        {
-            let latest = tried.latest.clone();
+        if !installing {
+            app.finish_rollback();
+        }
+        let outdated = match &app.problem {
+            Some((Problem::OpenFailed, _)) => changed,
+            Some((_, Some(tried))) => tried.is_reached(app.installed.as_ref()),
+            _ => false,
+        };
+        if outdated {
             app.problem = None;
-            app.avoid_if_older(latest);
         }
     }
 
@@ -255,6 +268,7 @@ impl Book {
             asked,
             latest: BTreeSet::new(),
             lists: BTreeSet::new(),
+            open_failed: BTreeSet::new(),
             own: false,
         });
         true
@@ -309,7 +323,12 @@ impl Book {
             let found_out = check.latest.contains(id) && app.settle_latest(list_read);
             all_found_out &= found_out;
             if found_out {
-                if matches!(app.problem, Some((Problem::CheckFailed, _))) {
+                let outdated = match app.problem {
+                    Some((Problem::CheckFailed, _)) => true,
+                    Some((Problem::OpenFailed, _)) => !check.open_failed.contains(id),
+                    _ => false,
+                };
+                if outdated {
                     app.problem = None;
                 }
             } else if check.asked && installing != Some(id) {
@@ -333,10 +352,20 @@ impl Book {
             return false;
         }
         app.problem = None;
+        app.rollback = app
+            .latest_version()
+            .filter(|latest| version < latest)
+            .map(|latest| Rollback {
+                version: version.clone(),
+                latest: latest.clone(),
+            });
         self.install = Some(Install {
             id: app.managed.id,
-            version: version.clone(),
-            latest: app.latest.clone(),
+            tried: Tried {
+                version: version.clone(),
+                from: app.installed.clone(),
+                latest: app.latest.clone(),
+            },
             job: Job::Downloading { percent: None },
         });
         true
@@ -369,27 +398,35 @@ impl Book {
         let Some(app) = self.app_mut(install.id) else {
             return;
         };
-        let arrived = app.installed.as_ref() == Some(&install.version);
         match result {
+            // The app did it, not the owner.
+            Ok(Outcome::ChangedMeanwhile) => app.rollback = None,
             // What is installed counts, not how it got there: an installer can outlive its
             // limit and still finish. If it finishes later, `installed_read` sees it.
-            Err(problem) if !arrived => {
-                let tried = Tried {
-                    version: install.version,
-                    latest: install.latest,
-                };
-                app.problem = Some((problem, Some(tried)));
-            }
-            Ok(Outcome::Placed) | Err(_) => app.avoid_if_older(install.latest),
-            Ok(Outcome::ChangedMeanwhile) => {}
+            Ok(Outcome::Placed) | Err(_) => app.finish_rollback(),
+        }
+        if let Err(problem) = result
+            && !install.tried.is_reached(app.installed.as_ref())
+        {
+            app.problem = Some((problem, Some(install.tried)));
         }
     }
 
     /// The install that has just finished closed the app and could not open it again.
     /// When the install failed too, the row tells why that happened instead.
     pub fn left_closed(&mut self, id: &str) {
-        if let Some(app) = self.app_mut(id) {
-            app.problem.get_or_insert((Problem::OpenFailed, None));
+        if self.app(id).is_some_and(|app| app.problem.is_none()) {
+            self.open_failed(id);
+        }
+    }
+
+    fn open_failed(&mut self, id: &str) {
+        let Some(app) = self.apps.iter_mut().find(|app| app.managed.id == id) else {
+            return;
+        };
+        app.problem = Some((Problem::OpenFailed, None));
+        if let Some(check) = &mut self.check {
+            check.open_failed.insert(app.managed.id);
         }
     }
 
@@ -444,10 +481,11 @@ impl Book {
         if !self.can_open(id) {
             return;
         }
-        let Some(app) = self.app_mut(id) else { return };
         if !success {
-            app.problem = Some((Problem::OpenFailed, None));
-        } else if matches!(app.problem, Some((Problem::OpenFailed, _))) {
+            self.open_failed(id);
+        } else if let Some(app) = self.app_mut(id)
+            && matches!(app.problem, Some((Problem::OpenFailed, _)))
+        {
             app.problem = None;
         }
     }
@@ -491,12 +529,14 @@ impl Book {
 }
 
 impl App {
-    /// After an install. `latest` is what was the latest version when it began.
-    fn avoid_if_older(&mut self, latest: Latest) {
-        if let (Some(installed), Latest::Known(latest)) = (&self.installed, latest)
-            && *installed < latest
+    /// Avoids what was the latest version, if the older one has arrived.
+    fn finish_rollback(&mut self) {
+        let installed = self.installed.as_ref();
+        if let Some(rollback) = self
+            .rollback
+            .take_if(|rollback| installed == Some(&rollback.version))
         {
-            self.avoided = Some(latest);
+            self.avoided = Some(rollback.latest);
         }
     }
 
@@ -514,6 +554,13 @@ impl App {
         } else {
             self.release.clone()
         };
+        // Trying again would now go to a version that is no longer the one to choose.
+        if let Some((_, Some(tried))) = &self.problem
+            && tried.latest != Latest::Unknown
+            && tried.latest != self.latest
+        {
+            self.problem = None;
+        }
         true
     }
 
@@ -530,6 +577,14 @@ impl App {
         list.chain(self.latest_version())
             .chain(&self.installed)
             .collect()
+    }
+}
+
+impl Tried {
+    /// The app got to the version after all, or past it by itself. An app that is as it was
+    /// has done neither, also when the version was an older one.
+    fn is_reached(&self, installed: Option<&Version>) -> bool {
+        installed != self.from.as_ref() && installed >= Some(&self.version)
     }
 }
 
@@ -1011,13 +1066,99 @@ mod tests {
         // Another version is not the one that was asked for.
         book.installed_read("one", Some(version("0.1.0")));
         assert_eq!(book.avoided("one"), None);
-        assert_eq!(one(&book).problem, Some(Problem::PlaceFailed));
-        assert_eq!(one(&book).tried.as_deref(), Some("0.1.1"));
 
         book.installed_read("one", Some(version("0.1.1")));
         assert_eq!(book.avoided("one"), Some(&version("0.2.0")));
         assert_eq!(one(&book).problem, None);
         assert_eq!(one(&book).tried, None);
+    }
+
+    #[test]
+    fn an_older_version_that_arrives_late_counts_without_its_message() {
+        let mut book = book_with(Some("0.2.0"));
+        fail(&mut book, "0.1.1", Problem::PlaceFailed);
+        check(&mut book, true, None, None);
+        assert_eq!(one(&book).problem, Some(Problem::CheckFailed));
+
+        book.installed_read("one", Some(version("0.1.1")));
+
+        assert_eq!(book.avoided("one"), Some(&version("0.2.0")));
+        // It counts once. The owner may have installed it again later.
+        book.installed_read("one", Some(version("0.2.0")));
+        book.installed_read("one", Some(version("0.1.1")));
+        assert_eq!(book.avoided("one"), None);
+    }
+
+    #[test]
+    fn an_older_version_is_not_awaited_after_another_install() {
+        let mut book = book_with(Some("0.1.0"));
+        fail(&mut book, "0.1.1", Problem::PlaceFailed);
+        fail(&mut book, "0.2.0", Problem::DownloadFailed);
+
+        book.installed_read("one", Some(version("0.1.1")));
+
+        assert_eq!(book.avoided("one"), None);
+    }
+
+    #[test]
+    fn a_failure_goes_away_with_another_latest_version() {
+        // A new version came out, or the failed one was withdrawn.
+        for latest in ["0.3.0", "0.1.1"] {
+            let mut book = book_with(Some("0.1.0"));
+            fail(&mut book, "0.2.0", Problem::DownloadFailed);
+
+            check(&mut book, false, Some("0.2.0"), None);
+            assert_eq!(one(&book).problem, Some(Problem::DownloadFailed));
+            check(&mut book, false, None, None);
+            assert_eq!(one(&book).problem, Some(Problem::DownloadFailed));
+
+            check(&mut book, false, Some(latest), None);
+            assert_eq!(one(&book).problem, None, "{latest}");
+            assert_eq!(one(&book).tried, None);
+        }
+    }
+
+    #[test]
+    fn a_failure_is_told_when_the_latest_version_changed_during_the_install() {
+        let mut book = book_with(Some("0.1.1"));
+        assert!(book.begin_install("one", &version("0.2.0")));
+        check(&mut book, false, Some("0.3.0"), None);
+        book.finish_install(Err(Problem::DownloadFailed));
+        assert_eq!(one(&book).problem, Some(Problem::DownloadFailed));
+
+        check(&mut book, false, Some("0.3.0"), None);
+        assert_eq!(one(&book).problem, None);
+    }
+
+    #[test]
+    fn a_failure_goes_away_when_the_app_gets_past_its_version() {
+        for (from, tried) in [("0.1.0", "0.1.1"), ("0.1.1", "0.1.0")] {
+            let mut book = book_with(Some(from));
+            fail(&mut book, tried, Problem::DownloadFailed);
+
+            book.installed_read("one", Some(version(from)));
+            // An installer that is still at work may hide the app for a moment.
+            book.installed_read("one", None);
+            book.installed_read("one", Some(version(from)));
+            assert_eq!(one(&book).problem, Some(Problem::DownloadFailed), "{tried}");
+
+            // The app updated itself.
+            book.installed_read("one", Some(version("0.2.0")));
+            assert_eq!(one(&book).problem, None, "{tried}");
+            assert_eq!(one(&book).tried, None);
+        }
+    }
+
+    #[test]
+    fn an_app_that_got_past_the_version_during_the_install_has_no_failure() {
+        let mut book = book_with(Some("0.1.0"));
+        assert!(book.begin_install("one", &version("0.1.1")));
+        book.installed_read("one", Some(version("0.2.0")));
+
+        book.finish_install(Err(Problem::DownloadFailed));
+
+        assert_eq!(one(&book).problem, None);
+        assert_eq!(one(&book).situation, Situation::Latest);
     }
 
     #[test]
@@ -1205,6 +1346,54 @@ mod tests {
         // It was being opened when the install began.
         book.opened("one", false);
         assert_eq!(one(&book).problem, None);
+    }
+
+    #[test]
+    fn a_failure_to_open_goes_away_with_the_next_check() {
+        let mut book = book_with(Some("0.1.1"));
+        book.opened("one", false);
+        check(&mut book, true, None, None);
+        book.opened("one", false);
+
+        check(&mut book, false, None, None);
+        assert_eq!(one(&book).problem, Some(Problem::OpenFailed));
+        check(&mut book, false, Some("0.2.0"), None);
+        assert_eq!(one(&book).problem, None);
+    }
+
+    #[test]
+    fn a_check_that_was_already_running_leaves_the_failure_to_open() {
+        let open_fails: fn(&mut Book) = |book| book.opened("one", false);
+        let left_closed: fn(&mut Book) = |book| {
+            install(book, "0.2.0");
+            book.left_closed("one");
+        };
+        for fails in [open_fails, left_closed] {
+            let mut book = book_with(Some("0.1.1"));
+            assert!(book.start_check(true, minutes(300)));
+            fails(&mut book);
+            for app in &CATALOG {
+                book.latest_found(app.id, Latest::Known(version("0.2.0")));
+            }
+            book.finish_check(minutes(300));
+            assert_eq!(one(&book).problem, Some(Problem::OpenFailed));
+
+            check(&mut book, false, Some("0.2.0"), None);
+            assert_eq!(one(&book).problem, None);
+        }
+    }
+
+    #[test]
+    fn a_failure_to_open_goes_away_with_another_installed_version() {
+        for after in [Some("0.2.0"), Some("0.1.0"), None] {
+            let mut book = book_with(Some("0.1.1"));
+            book.opened("one", false);
+
+            book.installed_read("one", Some(version("0.1.1")));
+            assert_eq!(one(&book).problem, Some(Problem::OpenFailed));
+            book.installed_read("one", after.map(version));
+            assert_eq!(one(&book).problem, None, "{after:?}");
+        }
     }
 
     #[test]

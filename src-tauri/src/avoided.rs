@@ -1,4 +1,4 @@
-//! The versions the owner rolled back from, saved in `settings.json`.
+//! The versions the owner rolled back from, or is about to, saved in `settings.json`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,49 +10,71 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 /// The contents of `settings.json`.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Settings {
     avoided: BTreeMap<String, Version>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rollbacks: BTreeMap<String, Rollback>,
 }
 
-/// One avoided version per app: no update is suggested while it is the latest.
+/// An install of a version older than the latest that has not arrived yet. It may still arrive
+/// after the install has failed or the launcher has closed: an installer can outlive both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rollback {
+    pub version: Version,
+    /// The latest version when the button was pressed. It is avoided once `version` arrives.
+    pub latest: Version,
+}
+
+/// One avoided version per app: no update is suggested while it is the latest. And one
+/// rollback per app that would avoid another.
 pub struct Avoided {
     path: PathBuf,
-    versions: BTreeMap<String, Version>,
+    settings: Settings,
 }
 
 impl Avoided {
     /// A file that cannot be read means that nothing is avoided.
     pub fn load(path: PathBuf) -> Self {
-        let settings: Settings = fs::read(&path)
+        let settings = fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        Self {
-            path,
-            versions: settings.avoided,
-        }
+        Self { path, settings }
     }
 
     pub fn get(&self, id: &str) -> Option<&Version> {
-        self.versions.get(id)
+        self.settings.avoided.get(id)
     }
 
-    /// Remembers or, with `None`, forgets the avoided version. On an error nothing changes.
-    pub fn set(&mut self, id: &str, version: Option<Version>) -> io::Result<()> {
-        if self.get(id) == version.as_ref() {
-            return Ok(());
+    pub fn rollback(&self, id: &str) -> Option<&Rollback> {
+        self.settings.rollbacks.get(id)
+    }
+
+    /// Remembers or, with `None`, forgets the avoided version and the rollback. On an error
+    /// nothing changes.
+    pub fn set(
+        &mut self,
+        id: &str,
+        version: Option<Version>,
+        rollback: Option<Rollback>,
+    ) -> io::Result<()> {
+        let mut settings = self.settings.clone();
+        put(&mut settings.avoided, id, version);
+        put(&mut settings.rollbacks, id, rollback);
+        if settings != self.settings {
+            save(&self.path, &settings)?;
+            self.settings = settings;
         }
-        let mut versions = self.versions.clone();
-        match version {
-            Some(version) => versions.insert(id.to_owned(), version),
-            None => versions.remove(id),
-        };
-        let settings = Settings { avoided: versions };
-        save(&self.path, &settings)?;
-        self.versions = settings.avoided;
         Ok(())
     }
+}
+
+fn put<T>(map: &mut BTreeMap<String, T>, id: &str, value: Option<T>) {
+    match value {
+        Some(value) => map.insert(id.to_owned(), value),
+        None => map.remove(id),
+    };
 }
 
 /// Replaces the file in one step, so that a crash never leaves half of it.
@@ -86,7 +108,7 @@ mod tests {
 
         let mut avoided = Avoided::load(path.clone());
         avoided
-            .set("display-control", Some(Version::new(0, 2, 0)))
+            .set("display-control", Some(Version::new(0, 2, 0)), None)
             .unwrap();
         assert_eq!(
             Avoided::load(path.clone()).get("display-control"),
@@ -97,9 +119,50 @@ mod tests {
             serde_json::json!({"avoided": {"display-control": "0.2.0"}})
         );
 
-        avoided.set("display-control", None).unwrap();
+        avoided.set("display-control", None, None).unwrap();
         assert_eq!(avoided.get("display-control"), None);
         assert_eq!(Avoided::load(path).get("display-control"), None);
+    }
+
+    #[test]
+    fn a_rollback_survives_a_restart() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let rollback = Rollback {
+            version: Version::new(0, 1, 1),
+            latest: Version::new(0, 2, 0),
+        };
+
+        let mut avoided = Avoided::load(path.clone());
+        avoided
+            .set("display-control", None, Some(rollback.clone()))
+            .unwrap();
+        assert_eq!(
+            Avoided::load(path.clone()).rollback("display-control"),
+            Some(&rollback)
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&path).unwrap()).unwrap(),
+            serde_json::json!({
+                "avoided": {},
+                "rollbacks": {"display-control": {"version": "0.1.1", "latest": "0.2.0"}}
+            })
+        );
+
+        avoided.set("display-control", None, None).unwrap();
+        assert_eq!(Avoided::load(path).rollback("display-control"), None);
+    }
+
+    #[test]
+    fn a_file_from_before_the_rollbacks_can_be_read() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        fs::write(&path, r#"{"avoided": {"display-control": "0.2.0"}}"#).unwrap();
+
+        let avoided = Avoided::load(path);
+
+        assert_eq!(avoided.get("display-control"), Some(&Version::new(0, 2, 0)));
+        assert_eq!(avoided.rollback("display-control"), None);
     }
 
     #[test]
@@ -121,7 +184,7 @@ mod tests {
         let path = folder.path().join("not").join("yet").join("settings.json");
 
         Avoided::load(path.clone())
-            .set("display-control", Some(Version::new(0, 2, 0)))
+            .set("display-control", Some(Version::new(0, 2, 0)), None)
             .unwrap();
 
         assert_eq!(
@@ -138,7 +201,7 @@ mod tests {
         fs::write(&blocker, "").unwrap();
         let mut avoided = Avoided::load(blocker.join("settings.json"));
 
-        let result = avoided.set("display-control", Some(Version::new(0, 2, 0)));
+        let result = avoided.set("display-control", Some(Version::new(0, 2, 0)), None);
 
         assert!(result.is_err());
         assert_eq!(avoided.get("display-control"), None);
@@ -150,13 +213,15 @@ mod tests {
         let path = folder.path().join("settings.json");
         let mut avoided = Avoided::load(path.clone());
 
-        avoided.set("display-control", None).unwrap();
+        avoided.set("display-control", None, None).unwrap();
         assert!(!path.exists());
 
         let version = Some(Version::new(0, 2, 0));
-        avoided.set("display-control", version.clone()).unwrap();
+        avoided
+            .set("display-control", version.clone(), None)
+            .unwrap();
         fs::remove_file(&path).unwrap();
-        avoided.set("display-control", version).unwrap();
+        avoided.set("display-control", version, None).unwrap();
         assert!(!path.exists());
     }
 
@@ -166,13 +231,13 @@ mod tests {
         let path = folder.path().join("settings.json");
         let mut avoided = Avoided::load(path.clone());
         avoided
-            .set("display-control", Some(Version::new(0, 2, 0)))
+            .set("display-control", Some(Version::new(0, 2, 0)), None)
             .unwrap();
         // A folder where the file should be cannot be replaced.
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
 
-        assert!(avoided.set("display-control", None).is_err());
+        assert!(avoided.set("display-control", None, None).is_err());
 
         assert_eq!(avoided.get("display-control"), Some(&Version::new(0, 2, 0)));
     }
