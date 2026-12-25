@@ -25,7 +25,38 @@
 
 技術を足したら、その種類のテスト（結合、データベース、中継役、Rust など）の行を足す。書き方は game-collection の `CLAUDE.md` が見本。
 
-ほかに `bun run lint`、`bun run typecheck`、`bun run format` がある。Rust は `mise exec -- cargo fmt --manifest-path src-tauri/Cargo.toml --check` と `mise exec -- cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` も通す。アプリは `bun run tauri dev` で起動する。
+ほかに `bun run lint`、`bun run typecheck`、`bun run format` がある。Rust は `mise exec -- cargo fmt --manifest-path src-tauri/Cargo.toml --check` と `mise exec -- cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` も通す。アプリは `bun run tauri dev` で起動する。こうして起動したランチャーも、ボタンを押すと、その PC に入っているアプリを本当に入れ替える。画面の見た目だけなら、`bun run dev` とブラウザの `?preview=<状態>`（`src/preview/`）を使う。
+
+### 実物のアプリを使う試験
+
+`src-tauri/tests/real_install.rs` は、実物のアプリを入れ、閉じ、入れ替える。CI でだけ走らせる。入っているアプリを置き換えるため、使い捨ての PC が要る。
+
+- 走るのは、環境変数 `GITHUB_ACTIONS` がちょうど `true` のときだけ。それ以外では何もせずに終わる。手元の PC でこの変数を設定しない
+- プッシュで動く CI の `rust` は、Mac では display-control を入れ、更新し、戻す。Windows では入れて、動いている上からもう一度入れる
+- `gh workflow run ci.yml --ref <ブランチ>` で手で動かすと、`windows-installer` のジョブが加わる。Windows のインストーラーを作り、ランチャーを別の名前と2つの版でビルドした試験用のアプリで、更新と前の版へ戻すことを試す
+
+## 管理対象を足す
+
+一覧はランチャーに内蔵しているので、足した後はランチャーの新しい版が要る。足せるのは、`v<版>` のタグのリリースに、署名に版が入った更新情報（`latest.json`）を置き、Mac は `.app` を1つだけ含む `.app.tar.gz`、Windows は Tauri の NSIS インストーラー（ユーザーごとに入る）を出すアプリ。
+
+`src-tauri/src/catalog.rs` の `CATALOG` に足す。並びは画面の行の順。値は、そのアプリのリポジトリの設定から取る。
+
+| 値                      | 出どころ                                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`                    | 番号代わりの名前（例：`display-control`）。`settings.json` のキーになるので、後で変えない                                     |
+| `name`                  | 画面に出す名前                                                                                                                |
+| `repo`                  | GitHub の `owner/repository`                                                                                                  |
+| `pubkey`                | そのアプリの `src-tauri/tauri.conf.json` の `plugins.updater.pubkey` と同じもの。ほかの場所（リリースや配布物）からは取らない |
+| `mac.bundle_id`         | 同じファイルの `identifier`                                                                                                   |
+| `mac.bundle_name`       | 同じファイルの `productName` に `.app` を付けたもの                                                                           |
+| `windows.uninstall_key` | `productName`                                                                                                                 |
+| `windows.exe_name`      | インストールされる実行ファイルの名前（`mainBinaryName`。なければ `src-tauri/Cargo.toml` のパッケージ名に `.exe`）             |
+
+ほかに次を行う。
+
+- 絵の SVG を `src/assets/apps/<id>.svg` に置き、`src/components/AppRow.tsx` で `?no-inline` を付けて読み込んで `ICONS` に足す
+- テストを足す：`catalog.rs` のテストに、そのアプリの値と URL の確認を足す（公開鍵が読めることと `id` の重なりは、全部のアプリを調べるテストがある）。`src-tauri/tests/real_install.rs` に実物の試験を足す。`src-tauri/src/launcher/mod.rs` のテストは `CATALOG` をそのまま使うので、落ちたら直す
+- 設計書の「管理対象の登録」に足す。データを持つアプリは、Windows での閉じ方（インストーラーが強制的に閉じることがある）を、足す前に見直す
 
 ## worktree
 
