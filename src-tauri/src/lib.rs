@@ -1,6 +1,7 @@
 pub mod avoided;
 pub mod catalog;
 pub mod installer;
+pub mod launcher;
 pub mod machine;
 pub mod releases;
 pub mod status;
@@ -15,7 +16,7 @@ fn context<R: Runtime>() -> tauri::Context<R> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // It must be the first plugin.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -26,6 +27,15 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .run(context())
-        .expect("error while running tauri application");
+        .invoke_handler(tauri::generate_handler![
+            launcher::get_state,
+            launcher::check_now,
+            launcher::install_version,
+            launcher::open_app,
+            launcher::refresh_installed,
+        ])
+        .build(context())
+        .expect("error while building tauri application");
+    launcher::start(&app).expect("error while starting the launcher");
+    app.run(launcher::on_event);
 }

@@ -33,12 +33,13 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 # `ring` only: the default features would add a second crypto provider.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
-# Unpacking the update, reading the installed app and asking it to quit.
+# Unpacking the update, reading the installed app, asking it to quit, and being asked to.
 [target.'cfg(target_os = "macos")'.dependencies]
 tar = "0.4"
 flate2 = "1"
 plist = "1"
 libc = "0.2"
+objc2 = "0.6"
 objc2-app-kit = "0.3"
 
 # Reading the installed app from the registry and its files.

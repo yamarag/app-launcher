@@ -40,6 +40,9 @@ impl Avoided {
 
     /// Remembers or, with `None`, forgets the avoided version. On an error nothing changes.
     pub fn set(&mut self, id: &str, version: Option<Version>) -> io::Result<()> {
+        if self.get(id) == version.as_ref() {
+            return Ok(());
+        }
         let mut versions = self.versions.clone();
         match version {
             Some(version) => versions.insert(id.to_owned(), version),
@@ -139,6 +142,22 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(avoided.get("display-control"), None);
+    }
+
+    #[test]
+    fn nothing_is_written_when_nothing_changes() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        let mut avoided = Avoided::load(path.clone());
+
+        avoided.set("display-control", None).unwrap();
+        assert!(!path.exists());
+
+        let version = Some(Version::new(0, 2, 0));
+        avoided.set("display-control", version.clone()).unwrap();
+        fs::remove_file(&path).unwrap();
+        avoided.set("display-control", version).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
