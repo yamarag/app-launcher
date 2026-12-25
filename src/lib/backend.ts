@@ -31,7 +31,7 @@ export interface AppState {
   latest: string | null;
   /** 選べる版。新しい順 */
   versions: string[];
-  /** 前の版を読めなかったので、`versions` に足りない */
+  /** 前の版の全部か一部を読めなかったので、`versions` に足りない */
   versionsFailed: boolean;
   situation: Situation;
   job: Job | null;

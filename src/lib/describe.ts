@@ -86,8 +86,10 @@ export function initialVersion(app: AppState): string | null {
     case "latest":
     case "heldBack":
     case "newerThanLatest":
-    case "unknown":
       return app.installed;
+    case "unknown":
+      // 最新かどうかは分からなくても、読めた版は入れられる
+      return app.installed ?? app.versions[0] ?? null;
   }
 }
 
