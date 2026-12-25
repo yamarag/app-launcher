@@ -278,7 +278,9 @@ mod tests {
     #[test]
     fn reads_the_version_of_a_program() {
         let version = program_version(&system_program("notepad.exe")).unwrap();
-        assert!(version.major >= 10, "{version}");
+        // Its first two numbers can be 6.2 even on Windows 11, but the third is the build of
+        // Windows, and 22000 is the first one of Windows 11.
+        assert!(version.patch >= 22000, "{version}");
 
         let folder = tempdir().unwrap();
         let file = folder.path().join("ディスプレイ.exe");
