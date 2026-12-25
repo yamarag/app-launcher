@@ -68,8 +68,7 @@ let registered: Promise<unknown> = Promise.resolve();
 export const tauriBackend: Backend = {
   getState: () => registered.then(() => invoke("get_state")),
   checkNow: () => invoke("check_now"),
-  installVersion: (id, version, installed) =>
-    invoke("install_version", { id, version, installed }),
+  installVersion: (id, version, installed) => invoke("install_version", { id, version, installed }),
   openApp: (id) => invoke("open_app", { id }),
   refreshInstalled: () => invoke("refresh_installed"),
   onStateChanged: (cb) => {

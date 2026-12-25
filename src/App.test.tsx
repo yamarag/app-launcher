@@ -88,7 +88,11 @@ it("「更新する」で、選んでいる版を入れる", async () => {
   const { backend } = await open();
   await press(button("更新する"));
   expect(dialog()).not.toBeInTheDocument();
-  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith("display-control", "0.2.0", "0.1.1");
+  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith(
+    "display-control",
+    "0.2.0",
+    "0.1.1",
+  );
 });
 
 it("「この版に戻す」は、確認してから入れる", async () => {
@@ -106,7 +110,11 @@ it("「この版に戻す」は、確認してから入れる", async () => {
 
   await press(dialogButton("戻す"));
   expect(dialog()).not.toBeInTheDocument();
-  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith("display-control", "0.1.0", "0.1.1");
+  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith(
+    "display-control",
+    "0.1.0",
+    "0.1.1",
+  );
   expect(field()).toHaveValue("0.1.0");
   expect(pressed).toHaveFocus();
   // ボタンは入れ始めると消えるので、行に移る
@@ -156,7 +164,11 @@ it("戻すのに失敗した後の「もう一度」でも、確認する", asyn
   await press(button("もう一度"));
   expect(backend.installVersion).not.toHaveBeenCalled();
   await press(dialogButton("戻す"));
-  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith("display-control", "0.1.0", "0.1.1");
+  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith(
+    "display-control",
+    "0.1.0",
+    "0.1.1",
+  );
 });
 
 it("更新に失敗した後の「もう一度」と、「入れる」では、確認しない", async () => {
@@ -372,7 +384,11 @@ it("「もう一度」の間も、入れている版を出し続ける", async (
   const { send, backend } = await open(launcherState({ apps: [failed] }));
   await press(button("もう一度"));
   await press(dialogButton("戻す"));
-  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith("display-control", "0.1.0", "0.1.1");
+  expect(backend.installVersion).toHaveBeenCalledExactlyOnceWith(
+    "display-control",
+    "0.1.0",
+    "0.1.1",
+  );
   act(() => send(downloading(0)));
   expect(field()).toHaveValue("0.1.0");
 });
