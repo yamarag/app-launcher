@@ -5,12 +5,12 @@ use std::cmp::Ordering;
 use semver::Version;
 use serde::Serialize;
 
-/// What is known about the latest release of an app.
+/// What is known about the latest version of an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Latest {
     /// No check has succeeded yet.
     Unknown,
-    /// The latest release has no file for this PC.
+    /// There is no file for this PC.
     Unsupported,
     Known(Version),
 }

@@ -55,6 +55,7 @@ const situations: Row[] = [
   ["版がないが、入っている", { ...unsupported, installed: "0.1.1" }, "この PC 向けの版はありません", null,    null],
   ["公開の方が古い",         newer,        "0.2.0 が入っています。公開されている最新は 0.1.1",    "0.2.0", null],
   ["分からない",             unknown,      "0.1.1 が入っています。最新の版を確かめられませんでした", "0.1.1", null],
+  ["分からないが、選べる版はある", { ...unknownNotInstalled, versions: ["0.1.1", "0.1.0"] }, "最新の版を確かめられませんでした", "0.1.1", "install"],
   ["分からず、入っていない", unknownNotInstalled, "最新の版を確かめられませんでした",             null,    null],
 ];
 
@@ -151,6 +152,6 @@ it("確かめた時刻は24時間表記で、ほかの日なら日付を付け�
   const now = at(12, 25, 18, 0);
   expect(checkedText(at(12, 25, 15, 20), now)).toBe("15:20 に確かめました");
   expect(checkedText(at(12, 25, 0, 5), now)).toBe("0:05 に確かめました");
-  expect(checkedText(at(12, 24, 15, 20), now)).toBe("12月24日 15:20 に確かめました");
+  expect(checkedText(at(12, 24, 15, 20), now)).toBe("12月24日 15:20");
   expect(checkedText(null, now)).toBeNull();
 });

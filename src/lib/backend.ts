@@ -31,7 +31,7 @@ export interface AppState {
   latest: string | null;
   /** 選べる版。新しい順 */
   versions: string[];
-  /** 前の版を読めなかったので、`versions` に足りない */
+  /** 前の版の全部か一部を読めなかったので、`versions` に足りない */
   versionsFailed: boolean;
   situation: Situation;
   job: Job | null;
@@ -40,10 +40,19 @@ export interface AppState {
   tried: string | null;
 }
 
+/** ランチャー自身の更新（`src-tauri/src/launcher/own.rs`） */
+export interface OwnState {
+  /** 入れられる新しい版 */
+  newVersion: string | null;
+  job: Job | null;
+  problem: "checkFailed" | "updateFailed" | null;
+}
+
 export interface LauncherState {
   apps: AppState[];
   /** ランチャーの版 */
   version: string;
+  own: OwnState;
   /** 全部のアプリの最新の版が最後に分かった時刻（1970年からのミリ秒） */
   checkedAt: number | null;
   checking: boolean;
@@ -52,11 +61,13 @@ export interface LauncherState {
 /** Rust のコマンドとイベントの窓口 */
 export interface Backend {
   getState(): Promise<LauncherState>;
-  /** 始めるだけで返る。結果は `onStateChanged` に届く（下の3つも同じ） */
+  /** 始めるだけで返る。結果は `onStateChanged` に届く（下の4つも同じ） */
   checkNow(): Promise<void>;
   /** `installed` は画面に出ていた入っている版。実際と違っていたら、何も入れない */
   installVersion(id: string, version: string, installed: string | null): Promise<void>;
   openApp(id: string): Promise<void>;
+  /** ランチャー自身を更新する。うまくいくと、ランチャーが開き直る */
+  updateLauncher(): Promise<void>;
   refreshInstalled(): Promise<void>;
   /** 受け取るのをやめる関数を返す */
   onStateChanged(cb: (s: LauncherState) => void): () => void;
@@ -70,6 +81,7 @@ export const tauriBackend: Backend = {
   checkNow: () => invoke("check_now"),
   installVersion: (id, version, installed) => invoke("install_version", { id, version, installed }),
   openApp: (id) => invoke("open_app", { id }),
+  updateLauncher: () => invoke("update_launcher"),
   refreshInstalled: () => invoke("refresh_installed"),
   onStateChanged: (cb) => {
     let active = true;

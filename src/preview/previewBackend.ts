@@ -1,9 +1,10 @@
 /**
- * 開発用の表示（`?preview=<状態>&rows=<行の数>`）で使う、Rust につながらない `Backend`。
+ * 開発用の表示（`?preview=<状態>&rows=<行の数>&own=<ランチャー自身の状態>&checked=old`）で使う、
+ * Rust につながらない `Backend`。`checked=old` は、前の日に確かめたことにする。
  * 何も取得せず、何も入れない。本番のビルドには入らない。
  */
-import type { AppState, Backend, LauncherState } from "@/lib/backend";
-import { appState, launcherState } from "./sample";
+import type { AppState, Backend, LauncherState, OwnState } from "@/lib/backend";
+import { appState, launcherState, ownState } from "./sample";
 
 const notInstalled: Partial<AppState> = { installed: null, situation: "notInstalled" };
 const unsupported: Partial<AppState> = {
@@ -54,6 +55,15 @@ export const PREVIEW_STATES: Record<string, Partial<AppState>> = {
   "go-back-failed": failed("downloadFailed", "0.1.0"),
 };
 
+/** いちばん下の行に出す、ランチャー自身の状態の名前と中身 */
+export const PREVIEW_OWN: Record<string, Partial<OwnState>> = {
+  new: { newVersion: "0.2.0" },
+  downloading: { newVersion: "0.2.0", job: { kind: "downloading", percent: 62 } },
+  placing: { newVersion: "0.2.0", job: { kind: "placing" } },
+  failed: { newVersion: "0.2.0", problem: "updateFailed" },
+  "check-failed": { problem: "checkFailed" },
+};
+
 /** 2行目より後の作り物 */
 function otherApp(index: number): AppState {
   const changes = [
@@ -68,17 +78,20 @@ function otherApp(index: number): AppState {
   });
 }
 
-/** 知らない状態の名前は `update-available` にする */
+/** 知らない状態の名前は `update-available` に、`own` は新しい版がないことにする */
 export function previewState(search: string, now: number): LauncherState {
   const params = new URLSearchParams(search);
   const name = params.get("preview") ?? "";
+  const checkedAt = new Date(now);
+  if (params.get("checked") === "old") checkedAt.setDate(checkedAt.getDate() - 1);
   const rows = Math.max(1, Number(params.get("rows")) || 1);
   return launcherState({
     apps: [
       appState(PREVIEW_STATES[name]),
       ...Array.from({ length: rows - 1 }, (_, index) => otherApp(index + 1)),
     ],
-    checkedAt: new Date(now).setHours(15, 20, 0, 0),
+    own: ownState(PREVIEW_OWN[params.get("own") ?? ""]),
+    checkedAt: checkedAt.setHours(15, 20, 0, 0),
     checking: name === "checking",
   });
 }
@@ -101,6 +114,7 @@ export function previewBackend(search: string): Backend {
         ),
       }),
     openApp: async () => {},
+    updateLauncher: () => change({ own: ownState(PREVIEW_OWN.downloading) }),
     refreshInstalled: async () => {},
     onStateChanged: (listener) => {
       listeners.add(listener);

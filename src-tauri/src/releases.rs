@@ -9,7 +9,7 @@ use std::time::Duration;
 use semver::Version;
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime};
-use tauri_plugin_updater::{Error, Update, UpdaterExt};
+use tauri_plugin_updater::{Error, Update, UpdaterBuilder, UpdaterExt};
 use url::Url;
 
 use crate::catalog::ManagedApp;
@@ -46,6 +46,15 @@ pub enum FetchProblem {
     BadSignature,
 }
 
+/// The versions that can be picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Versions {
+    /// Newest first.
+    pub found: Vec<Version>,
+    /// The versions whose information did not arrive, newest first.
+    pub missing: Vec<Version>,
+}
+
 /// The part of a release in the GitHub API that is read here.
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
@@ -75,7 +84,7 @@ pub async fn versions<R: Runtime>(
     app: &AppHandle<R>,
     managed: &ManagedApp,
     known: &Mutex<BTreeMap<Version, bool>>,
-) -> Result<Vec<Version>, FetchProblem> {
+) -> Result<Versions, FetchProblem> {
     versions_from(
         app,
         managed.pubkey,
@@ -96,6 +105,23 @@ pub async fn download<R: Runtime>(
 ) -> Result<Vec<u8>, FetchProblem> {
     let url = managed.version_url(version);
     download_from(app, managed.pubkey, url, version, progress).await
+}
+
+/// The latest release of the launcher itself, when it is newer than the running one and has a
+/// file for this PC. Where it is and its key are in `tauri.conf.json`.
+pub async fn find_own<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<(Version, Update)>, FetchProblem> {
+    newer(updater(app).map_err(|error| fetch_problem(&error))?).await
+}
+
+/// The file of an update from `find_own`, returned only when its signature and its version
+/// are right.
+pub async fn download_own(
+    update: &Update,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, FetchProblem> {
+    fetch_file(update.clone(), progress).await
 }
 
 // The functions below take the URLs so that the tests can use a local server. They are
@@ -123,31 +149,44 @@ async fn versions_from<R: Runtime>(
     list_url: Url,
     version_url: impl Fn(&Version) -> Url,
     known: &Mutex<BTreeMap<Version, bool>>,
-) -> Result<Vec<Version>, FetchProblem> {
+) -> Result<Versions, FetchProblem> {
     let releases = release_list(list_url)
         .await
         .map_err(|_| FetchProblem::Unreachable)?;
     // The lock is never held across an `await`, and the map is whole even after a panic.
     let answers = || known.lock().unwrap_or_else(PoisonError::into_inner);
     let mut offered = Vec::new();
-    // One after another, so that a network failure stops the requests at once.
+    let mut missing = Vec::new();
+    let mut network_failures = 0;
+    // One after another, so that a broken network stops the requests.
     for version in release_versions(&releases) {
         let remembered = answers().get(&version).copied();
         let has_file = match remembered {
             Some(has_file) => has_file,
+            None if network_failures == 2 => {
+                missing.push(version);
+                continue;
+            }
             None => match check(app, pubkey, version_url(&version)).await {
                 Ok((_, announced)) if announced == version => true,
                 // `download` would refuse it. It may be put right later.
                 Ok(_) => continue,
                 // It cannot be read. That may be put right later too.
                 Err(Error::Serialization(_) | Error::Semver(_)) => continue,
-                // The release has the information, so `ReleaseNotFound`, which the plugin
-                // gives for every status that is not a success (429 and 5xx too), is a
-                // failure of the whole list. An incomplete list would replace a good one.
-                Err(error) => match fetch_problem(&error) {
-                    FetchProblem::Unsupported => false,
-                    problem => return Err(problem),
-                },
+                Err(error) if fetch_problem(&error) == FetchProblem::Unsupported => false,
+                Err(error) => {
+                    // Without the error itself: it may hold a URL that lets anyone download.
+                    eprintln!("the information of {version} does not arrive");
+                    missing.push(version);
+                    // The release has the information, so `ReleaseNotFound`, which the plugin
+                    // gives for every status that is not a success (429 and 5xx too), says
+                    // only that this one does not arrive now. Anything else may be the
+                    // network. Each such failure can take as long as `CHECK_TIMEOUT`.
+                    if !matches!(error, Error::ReleaseNotFound) {
+                        network_failures += 1;
+                    }
+                    continue;
+                }
             },
         };
         answers().insert(version.clone(), has_file);
@@ -155,7 +194,10 @@ async fn versions_from<R: Runtime>(
             offered.push(version);
         }
     }
-    Ok(offered)
+    Ok(Versions {
+        found: offered,
+        missing,
+    })
 }
 
 async fn download_from<R: Runtime>(
@@ -163,9 +205,9 @@ async fn download_from<R: Runtime>(
     pubkey: &str,
     url: Url,
     version: &Version,
-    mut progress: impl FnMut(u64, Option<u64>),
+    progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, FetchProblem> {
-    let (mut update, announced) = check(app, pubkey, url)
+    let (update, announced) = check(app, pubkey, url)
         .await
         .map_err(|error| fetch_problem(&error))?;
     // `requireSignedVersion` ties the file to the announced number. This ties that number
@@ -173,6 +215,13 @@ async fn download_from<R: Runtime>(
     if announced != *version {
         return Err(FetchProblem::BadSignature);
     }
+    fetch_file(update, progress).await
+}
+
+async fn fetch_file(
+    mut update: Update,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, FetchProblem> {
     update.timeout = Some(DOWNLOAD_TIMEOUT);
     let mut received = 0;
     // The plugin returns the bytes only after it has verified them.
@@ -188,21 +237,43 @@ async fn download_from<R: Runtime>(
         .map_err(|error| fetch_problem(&error))
 }
 
+/// What every request of the updater has in common.
+fn updater<R: Runtime>(app: &AppHandle<R>) -> Result<UpdaterBuilder, Error> {
+    Ok(app
+        .updater_builder()
+        // The plugin uses the headers and the client settings for the file too.
+        .header(reqwest::header::USER_AGENT, USER_AGENT)?
+        .configure_client(|client| client.https_only(https_only()))
+        .timeout(CHECK_TIMEOUT))
+}
+
+/// What the updater offers to the running launcher.
+async fn newer(builder: UpdaterBuilder) -> Result<Option<(Version, Update)>, FetchProblem> {
+    let found = async {
+        let Some(update) = builder.build()?.check().await? else {
+            return Ok(None);
+        };
+        Ok(Some((Version::parse(&update.version)?, update)))
+    };
+    match found.await {
+        Ok(found) => Ok(found),
+        Err(error) => match fetch_problem(&error) {
+            FetchProblem::Unsupported => Ok(None),
+            problem => Err(problem),
+        },
+    }
+}
+
 /// Reads the update information at `url`, whatever version it announces.
 async fn check<R: Runtime>(
     app: &AppHandle<R>,
     pubkey: &str,
     url: Url,
 ) -> Result<(Update, Version), Error> {
-    let update = app
-        .updater_builder()
+    let update = updater(app)?
         .endpoints(vec![url])?
         .pubkey(pubkey)
-        // The plugin uses the headers and the client settings for the file too.
-        .header(reqwest::header::USER_AGENT, USER_AGENT)?
-        .configure_client(|client| client.https_only(https_only()))
         .version_comparator(|_, _| true)
-        .timeout(CHECK_TIMEOUT)
         .build()?
         .check()
         .await?
@@ -296,9 +367,13 @@ mod tests {
 
     /// An app with the real `tauri.conf.json`, so that its updater settings are tested too.
     fn app() -> tauri::App<MockRuntime> {
+        app_with(crate::context())
+    }
+
+    fn app_with(context: tauri::Context<MockRuntime>) -> tauri::App<MockRuntime> {
         mock_builder()
             .plugin(tauri_plugin_updater::Builder::new().build())
-            .build(crate::context())
+            .build(context)
             .expect("a mock app")
     }
 
@@ -424,7 +499,7 @@ mod tests {
     fn list(
         server: &Server,
         known: &Mutex<BTreeMap<Version, bool>>,
-    ) -> Result<Vec<Version>, FetchProblem> {
+    ) -> Result<Versions, FetchProblem> {
         let app = app();
         block_on(versions_from(
             app.handle(),
@@ -433,6 +508,14 @@ mod tests {
             |version| server.url(&format!("/{version}.json")),
             known,
         ))
+    }
+
+    fn answer(found: &[&str], missing: &[&str]) -> Result<Versions, FetchProblem> {
+        let versions = |numbers: &[&str]| numbers.iter().copied().map(version).collect();
+        Ok(Versions {
+            found: versions(found),
+            missing: versions(missing),
+        })
     }
 
     fn release(tag: &str, draft: bool, prerelease: bool) -> GithubRelease {
@@ -483,6 +566,7 @@ mod tests {
         assert_send(latest(app, managed));
         assert_send(versions(app, managed, known));
         assert_send(download(app, managed, &Version::new(0, 1, 0), |_, _| {}));
+        assert_send(find_own(app));
     }
 
     /// Verifies a fixture without the updater, which refuses it for having no version.
@@ -713,7 +797,7 @@ mod tests {
         server.serve("/0.0.2.json", other.0, other.1);
         let known = Mutex::default();
 
-        assert_eq!(list(&server, &known), Ok(vec![version("0.2.0")]));
+        assert_eq!(list(&server, &known), answer(&["0.2.0"], &[]));
         assert_eq!(
             *known.lock().unwrap(),
             BTreeMap::from([(version("0.2.0"), true), (version("0.3.0"), false)])
@@ -730,7 +814,7 @@ mod tests {
         );
 
         server.requests.lock().unwrap().clear();
-        assert_eq!(list(&server, &known), Ok(vec![version("0.2.0")]));
+        assert_eq!(list(&server, &known), answer(&["0.2.0"], &[]));
         // What is certain is not asked again.
         assert_eq!(server.paths(), ["/releases", "/0.1.0.json", "/0.0.2.json"]);
     }
@@ -746,13 +830,13 @@ mod tests {
         server.serve("/releases", 200, release_list_with(&releases));
         server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
 
-        assert_eq!(list(&server, &Mutex::default()), Ok(vec![version("0.2.0")]));
+        assert_eq!(list(&server, &Mutex::default()), answer(&["0.2.0"], &[]));
         // The others are not asked for.
         assert_eq!(server.paths(), ["/releases", "/0.2.0.json"]);
     }
 
     #[test]
-    fn update_information_that_does_not_arrive_fails_the_whole_list() {
+    fn a_version_whose_information_does_not_arrive_is_only_missing() {
         // The list says that it is there, so even 404 is not an answer.
         for status in [429, 503, 404] {
             let server = Server::start();
@@ -765,32 +849,44 @@ mod tests {
 
             assert_eq!(
                 list(&server, &known),
-                Err(FetchProblem::Unreachable),
+                answer(&["0.3.0", "0.1.0"], &["0.2.0"]),
                 "{status}"
             );
 
             // The next time only what is missing is asked for.
             server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
             server.requests.lock().unwrap().clear();
-            let all = ["0.3.0", "0.2.0", "0.1.0"].map(version);
-            assert_eq!(list(&server, &known), Ok(all.into()), "{status}");
-            assert_eq!(server.paths(), ["/releases", "/0.2.0.json", "/0.1.0.json"]);
+            assert_eq!(
+                list(&server, &known),
+                answer(&["0.3.0", "0.2.0", "0.1.0"], &[]),
+                "{status}"
+            );
+            assert_eq!(server.paths(), ["/releases", "/0.2.0.json"]);
         }
     }
 
     #[test]
-    fn the_list_stops_when_the_network_fails() {
+    fn the_list_stops_when_the_network_fails_twice() {
         let server = Server::start();
-        let tags = ["v0.3.0", "v0.2.0", "v0.1.0"];
+        let tags = ["v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", "v0.1.0", "v0.0.1"];
         server.serve("/releases", 200, release_list(&tags));
-        server.publish("0.3.0", NEW_FILE, NEW_SIGNATURE);
+        for number in ["0.5.0", "0.3.0", "0.1.0"] {
+            server.publish(number, NEW_FILE, NEW_SIGNATURE);
+        }
+        server.serve("/0.4.0.json", 0, "");
         server.serve("/0.2.0.json", 0, "");
-        let known = Mutex::default();
+        let known = Mutex::<BTreeMap<Version, bool>>::default();
 
-        assert_eq!(list(&server, &known), Err(FetchProblem::Unreachable));
+        // It was read before, so it needs no network.
+        known.lock().unwrap().insert(version("0.0.1"), true);
+
+        assert_eq!(
+            list(&server, &known),
+            answer(&["0.5.0", "0.3.0", "0.0.1"], &["0.4.0", "0.2.0", "0.1.0"])
+        );
         assert_eq!(
             *known.lock().unwrap(),
-            BTreeMap::from([(version("0.3.0"), true)])
+            BTreeMap::from(["0.5.0", "0.3.0", "0.0.1"].map(|number| (version(number), true)))
         );
         assert!(!server.paths().contains(&"/0.1.0.json".to_string()));
     }
@@ -815,5 +911,90 @@ mod tests {
             head.contains("accept: application/vnd.github+json\r\n"),
             "{head}"
         );
+    }
+
+    /// Like `find_own`, from a local server. The running launcher is 0.1.0, whatever the real
+    /// version is, because the signed files of the tests have fixed versions.
+    fn find_own_at(url: Url) -> Result<Option<(Version, Update)>, FetchProblem> {
+        let mut context = crate::context();
+        context.package_info_mut().version = version("0.1.0");
+        let app = app_with(context);
+        let builder = updater(app.handle()).unwrap();
+        block_on(newer(
+            builder.endpoints(vec![url]).unwrap().pubkey(PUBKEY.trim()),
+        ))
+    }
+
+    #[test]
+    fn a_newer_launcher_is_found_and_downloaded() {
+        let server = Server::start();
+        let url = server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
+        let mut last = None;
+
+        let (found, update) = find_own_at(url).unwrap().unwrap();
+        let file = block_on(download_own(&update, |received, total| {
+            last = Some((received, total));
+        }));
+
+        assert_eq!(found, version("0.2.0"));
+        assert_eq!(file.as_deref(), Ok(NEW_FILE));
+        let length = NEW_FILE.len() as u64;
+        assert_eq!(last, Some((length, Some(length))));
+        for head in server.requests.lock().unwrap().iter() {
+            let head = head.to_lowercase();
+            assert!(head.contains("user-agent: app-launcher\r\n"), "{head}");
+        }
+    }
+
+    #[test]
+    fn the_same_or_an_older_launcher_is_no_update() {
+        for announced in ["0.1.0", "0.0.9"] {
+            let server = Server::start();
+            let url = server.publish(announced, OLD_FILE, OLD_SIGNATURE);
+
+            assert!(matches!(find_own_at(url), Ok(None)), "{announced}");
+        }
+    }
+
+    #[test]
+    fn a_launcher_for_another_computer_is_no_update() {
+        let server = Server::start();
+        let url = server.publish_for_another_computer("0.2.0");
+
+        assert!(matches!(find_own_at(url), Ok(None)));
+    }
+
+    #[test]
+    fn a_launcher_signed_for_another_version_is_refused() {
+        let server = Server::start();
+        let url = server.publish("0.2.0", OLD_FILE, OLD_SIGNATURE);
+
+        let (_, update) = find_own_at(url).unwrap().unwrap();
+
+        assert_eq!(
+            block_on(download_own(&update, |_, _| {})),
+            Err(FetchProblem::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_launcher_without_a_release_is_a_failed_check() {
+        let server = Server::start();
+
+        assert_eq!(
+            find_own_at(server.url("/latest.json")).err(),
+            Some(FetchProblem::Unreachable)
+        );
+    }
+
+    #[test]
+    fn the_launcher_is_never_fetched_without_https() {
+        let server = Server::start();
+        let url = server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
+
+        HTTPS_ONLY_ANSWERS.set([true].into());
+
+        assert_eq!(find_own_at(url).err(), Some(FetchProblem::Unreachable));
+        assert!(server.paths().is_empty(), "{:?}", server.paths());
     }
 }
