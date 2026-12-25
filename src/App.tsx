@@ -45,6 +45,11 @@ export default function App({ backend = tauriBackend }: { backend?: Backend }) {
   return (
     // 高さは中身で決まり、画面の8割を超えたら一覧の中だけを送る。確認が出ている間は、収まる高さにする
     <div
+      // マウスで押したか。キーボードや読み上げで押したときは、`detail` が 0 になる
+      onClickCapture={(event) =>
+        event.currentTarget.toggleAttribute("data-mouse", event.detail > 0)
+      }
+      onKeyDownCapture={(event) => event.currentTarget.removeAttribute("data-mouse")}
       className={`flex max-h-[calc(var(--screen-height)*0.8)] w-[700px] flex-col ${asking ? "min-h-[260px]" : ""}`}
     >
       <main

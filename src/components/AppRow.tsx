@@ -42,7 +42,9 @@ interface Props {
 export default function AppRow({ app, checking, busy, picked, onPick, onInstall, onOpen }: Props) {
   const heading = useId();
   const row = useRef<HTMLLIElement>(null);
-  // 入れ始めると主なボタンは消える。そこにフォーカスがあれば、行に残して場所を見失わないようにする
+  // 入れ始めると主なボタンは消える。そこにフォーカスがあれば、行に残して場所を見失わないようにする。
+  // スクリプトで移すと、ブラウザはマウスで押した後でも枠を出すことがある。そのときは
+  // `in-data-mouse`（`App.tsx` が付ける印）で枠を消す
   const keepPlace = useCallback((button: HTMLButtonElement) => {
     return () => {
       if (document.activeElement === button) row.current?.focus();
@@ -58,7 +60,7 @@ export default function AppRow({ app, checking, busy, picked, onPick, onInstall,
       ref={row}
       tabIndex={-1}
       aria-labelledby={heading}
-      className="relative grid grid-cols-[40px_minmax(0,1fr)_118px_112px_52px] items-center gap-x-4 gap-y-0.5 border-b border-line py-3 last:border-b-0 focus-visible:outline-hidden focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:-inset-x-2.5 focus-visible:after:inset-y-1 focus-visible:after:rounded-md focus-visible:after:border-3 focus-visible:after:border-ink"
+      className="relative grid grid-cols-[40px_minmax(0,1fr)_118px_112px_52px] items-center gap-x-4 gap-y-0.5 border-b border-line py-3 last:border-b-0 focus-visible:outline-hidden focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:-inset-x-2.5 focus-visible:after:inset-y-1 focus-visible:after:rounded-md focus-visible:after:border-3 focus-visible:after:border-ink in-data-mouse:after:hidden"
     >
       <span
         className={`col-start-1 row-span-2 row-start-1 size-[34px] ${app.installed === null ? "opacity-35" : ""}`}

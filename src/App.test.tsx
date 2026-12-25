@@ -371,6 +371,24 @@ it("押した主なボタンが入れ始めて消えたら、行にフォーカ�
   expect(item).toHaveAttribute("tabindex", "-1");
 });
 
+// 本物の枠は jsdom では出ないので、枠を消すクラスが効く場所にあるかを見る
+it.each([
+  ["マウスで押したら、移した行に枠を出さない", { detail: 1 }, null, false],
+  ["キーボードで押したら、移した行に枠を出す", { detail: 0 }, null, true],
+  ["マウスの後でキーを使ったら、移した行に枠を出す", { detail: 1 }, { key: "Tab" }, true],
+])("%s", async (_, click, key, ring) => {
+  const { send } = await open();
+  pick("0.1.0");
+  await act(async () => void fireEvent.click(button("この版に戻す"), click));
+  await act(async () => void fireEvent.click(dialogButton("戻す"), click));
+  if (key) fireEvent.keyDown(button("この版に戻す"), key);
+  act(() => send(downloading(null)));
+  const item = screen.getByRole("listitem", { name: NAME });
+  expect(item).toHaveFocus();
+  expect(item).toHaveClass("in-data-mouse:after:hidden");
+  expect(item.matches("[data-mouse] *")).toBe(!ring);
+});
+
 it("フォーカスがほかにあれば、入れ始めても動かさない", async () => {
   const { send } = await open(two);
   const check = screen.getByRole("button", { name: "今すぐ確かめる" });
