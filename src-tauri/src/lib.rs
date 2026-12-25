@@ -32,6 +32,7 @@ pub fn run() {
             launcher::check_now,
             launcher::install_version,
             launcher::open_app,
+            launcher::update_launcher,
             launcher::refresh_installed,
         ])
         .build(context())

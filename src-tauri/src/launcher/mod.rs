@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime};
 use semver::Version;
 use tauri::async_runtime::block_on;
 use tauri::{App, AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_updater::Update;
 
 use crate::avoided::Avoided;
 use crate::catalog::{CATALOG, ManagedApp};
@@ -24,8 +25,10 @@ use crate::releases::{self, FetchProblem};
 use crate::status::Latest;
 
 pub mod book;
+pub mod own;
 
 use book::{Book, LauncherState, Problem};
+use own::SelfUpdater;
 
 const STATE_CHANGED: &str = "state-changed";
 /// How often it looks whether a check is due.
@@ -76,6 +79,38 @@ impl Source for GitHub {
     }
 }
 
+impl SelfUpdater for GitHub {
+    type Update = Update;
+
+    fn find_own(&self) -> Result<Option<(Version, Update)>, FetchProblem> {
+        // `tauri dev` runs a bare executable, which a release must not replace.
+        if tauri::is_dev() {
+            return Ok(None);
+        }
+        block_on(releases::find_own(&self.app))
+    }
+
+    fn download_own(
+        &self,
+        update: &Update,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Vec<u8>, FetchProblem> {
+        block_on(releases::download_own(update, progress))
+    }
+
+    fn install_own(
+        &self,
+        update: Update,
+        package: Vec<u8>,
+    ) -> Result<(), tauri_plugin_updater::Error> {
+        update.install(package)
+    }
+
+    fn restart(&self) {
+        self.app.request_restart();
+    }
+}
+
 /// The order of the locks: `reading` or `avoided` first, then `shared`, never the reverse.
 pub struct Launcher<S, M> {
     catalog: &'static [ManagedApp],
@@ -101,7 +136,7 @@ struct Shared {
     window: Sender<LauncherState>,
 }
 
-impl<S: Source, M: Machine> Launcher<S, M> {
+impl<S: Source + SelfUpdater, M: Machine> Launcher<S, M> {
     fn new(
         catalog: &'static [ManagedApp],
         version: String,
@@ -157,8 +192,9 @@ impl<S: Source, M: Machine> Launcher<S, M> {
             shared.told = state.clone();
             // It fails only when nobody listens any more.
             let _ = shared.window.send(state);
-            self.changed.notify_all();
         }
+        // The window does not see everything that `before_exit` waits for.
+        self.changed.notify_all();
         result
     }
 
@@ -203,6 +239,7 @@ impl<S: Source, M: Machine> Launcher<S, M> {
         // Whatever gets no answer, even because of a panic, has failed.
         caught(|| {
             thread::scope(|scope| {
+                scope.spawn(|| self.find_own());
                 for app in self.catalog {
                     scope.spawn(|| self.find_latest(app));
                     scope.spawn(|| self.find_versions(app));
@@ -224,6 +261,54 @@ impl<S: Source, M: Machine> Launcher<S, M> {
             Ok(versions) => self.change(|book| book.versions_found(app.id, versions)),
             Err(problem) => eprintln!("cannot list the versions of {}: {problem:?}", app.id),
         }
+    }
+
+    fn find_own(&self) {
+        match self.source.find_own() {
+            Ok(found) => self.change(|book| book.own_checked(found.map(|(newer, _)| newer))),
+            Err(problem) => eprintln!("cannot check the launcher: {problem:?}"),
+        }
+    }
+
+    /// Updates the launcher itself and restarts it. Returns at once when it cannot begin.
+    pub fn update_launcher(&self) {
+        if !self.change(Book::begin_own_update) {
+            return;
+        }
+        let result = caught(|| self.replace_launcher()).unwrap_or(Err("a panic".into()));
+        if let Err(reason) = result {
+            eprintln!("cannot update the launcher: {reason}");
+            self.change(Book::own_update_failed);
+        }
+    }
+
+    fn replace_launcher(&self) -> Result<(), String> {
+        let fetching = |problem: FetchProblem| format!("{problem:?}");
+        // What was found before may have been withdrawn or replaced.
+        let (newer, update) = self.source.find_own().map_err(fetching)?.unzip();
+        if !self.change(|book| book.own_found(newer)) {
+            return Ok(());
+        }
+        let Some(update) = update else { return Ok(()) };
+        let package = self
+            .source
+            .download_own(&update, &mut |bytes, total| {
+                self.change(|book| book.own_received(bytes, total));
+            })
+            .map_err(fetching)?;
+        if !self.change(Book::start_placing_own) {
+            // Nobody sees this.
+            return Err("the launcher is quitting".into());
+        }
+        // On Windows the launcher ends in there, without `before_exit`.
+        self.save_avoided();
+        self.source
+            .install_own(update, package)
+            .map_err(|error| error.to_string())?;
+        if self.change(Book::own_update_placed) {
+            self.source.restart();
+        }
+        Ok(())
     }
 
     /// Returns when the install has ended, or at once when it cannot begin.
@@ -391,6 +476,11 @@ pub fn open_app(launcher: State<'_, Current>, id: String) {
 }
 
 #[tauri::command]
+pub fn update_launcher(launcher: State<'_, Current>) {
+    in_background(&launcher, |launcher| launcher.update_launcher());
+}
+
+#[tauri::command]
 pub fn refresh_installed(launcher: State<'_, Current>) {
     in_background(&launcher, |launcher| launcher.refresh_installed());
 }
@@ -416,6 +506,7 @@ mod tests {
     use tempfile::{TempDir, tempdir};
 
     use super::book::Job;
+    use super::own::OwnProblem;
     use super::*;
     use crate::installer::{Closing, InstallProblem};
     use crate::status::Situation;
@@ -427,11 +518,42 @@ mod tests {
     type Progress<'a> = &'a mut dyn FnMut(u64, Option<u64>);
     type Download = Box<dyn Fn(Progress) -> Result<Vec<u8>, FetchProblem> + Send + Sync>;
     type Place = Box<dyn Fn() -> Result<(), InstallProblem> + Send + Sync>;
+    type Replace = Box<dyn Fn() -> Result<(), tauri_plugin_updater::Error> + Send + Sync>;
 
     /// 0.2.0 is the latest version, and 0.1.1 and 0.1.0 can be picked too.
     struct FakeSource {
         check_panics: bool,
         download: Download,
+        /// What is newer than the launcher itself.
+        newer: Option<&'static str>,
+        replace: Replace,
+        /// What was done for the launcher itself.
+        own_calls: Mutex<Vec<&'static str>>,
+    }
+
+    impl SelfUpdater for FakeSource {
+        type Update = ();
+
+        fn find_own(&self) -> Result<Option<(Version, ())>, FetchProblem> {
+            assert!(!self.check_panics, "a panic for the test");
+            lock(&self.own_calls).push("find");
+            Ok(self.newer.map(|newer| (version(newer), ())))
+        }
+
+        fn download_own(&self, _: &(), progress: Progress) -> Result<Vec<u8>, FetchProblem> {
+            lock(&self.own_calls).push("download");
+            (self.download)(progress)
+        }
+
+        fn install_own(&self, (): (), package: Vec<u8>) -> Result<(), tauri_plugin_updater::Error> {
+            assert_eq!(package, [7]);
+            lock(&self.own_calls).push("install");
+            (self.replace)()
+        }
+
+        fn restart(&self) {
+            lock(&self.own_calls).push("restart");
+        }
     }
 
     impl Source for FakeSource {
@@ -531,6 +653,9 @@ mod tests {
             let source = FakeSource {
                 check_panics: false,
                 download: Box::new(|_| Ok(Vec::new())),
+                newer: None,
+                replace: Box::new(|| Ok(())),
+                own_calls: Mutex::default(),
             };
             let machine = FakeMachine {
                 installed: Mutex::new(installed.map(version)),
@@ -561,6 +686,24 @@ mod tests {
         ) -> Self {
             self.launcher.machine.place = Box::new(place);
             self
+        }
+
+        /// 0.2.0 of the launcher itself is out, and `replace` puts it in place.
+        fn with_own_update(
+            mut self,
+            replace: impl Fn() -> Result<(), tauri_plugin_updater::Error> + Send + Sync + 'static,
+        ) -> Self {
+            self.launcher.source.newer = Some("0.2.0");
+            self.launcher.source.replace = Box::new(replace);
+            self.on_download(|progress| {
+                progress(1, Some(1));
+                Ok(vec![7])
+            })
+        }
+
+        /// What was done for the launcher itself since the last call.
+        fn own_calls(&self) -> Vec<&'static str> {
+            std::mem::take(&mut lock(&self.launcher.source.own_calls))
         }
 
         /// Checks first, because only a version that is known can be installed.
@@ -936,6 +1079,145 @@ mod tests {
             assert_eq!(state.apps[0].installed.as_deref(), Some("0.1.1"));
             assert_eq!(saved, Some(version("0.2.0")));
         });
+    }
+
+    #[test]
+    fn the_launcher_is_replaced_and_restarted() {
+        let trial = Trial::new(None).with_own_update(|| Ok(())).checked();
+        assert_eq!(trial.own_calls(), ["find"]);
+        let offered = trial.launcher.state().own;
+        assert_eq!(offered.new_version.as_deref(), Some("0.2.0"));
+
+        trial.launcher.update_launcher();
+
+        assert_eq!(
+            trial.own_calls(),
+            ["find", "download", "install", "restart"]
+        );
+        let jobs: Vec<_> = trial.sent().iter().map(|state| state.own.job).collect();
+        let downloading = |percent| Some(Job::Downloading { percent });
+        assert_eq!(
+            jobs,
+            [
+                downloading(None),
+                downloading(Some(100)),
+                Some(Job::Placing)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_withdrawn_launcher_is_not_downloaded() {
+        let mut trial = Trial::new(None).with_own_update(|| Ok(())).checked();
+        trial.launcher.source.newer = None;
+        trial.own_calls();
+
+        trial.launcher.update_launcher();
+
+        assert_eq!(trial.own_calls(), ["find"]);
+        let own = trial.launcher.state().own;
+        assert_eq!((own.new_version, own.job, own.problem), (None, None, None));
+
+        trial.launcher.update_launcher();
+        assert_eq!(trial.own_calls(), [""; 0]);
+    }
+
+    #[test]
+    fn nothing_is_restarted_when_the_replacement_fails() {
+        let install =
+            Trial::new(None).with_own_update(|| Err(tauri_plugin_updater::Error::ReleaseNotFound));
+        let download = Trial::new(None)
+            .with_own_update(|| Ok(()))
+            .on_download(|_| Err(FetchProblem::BadSignature));
+
+        for (trial, calls) in [
+            (install, vec!["find", "download", "install"]),
+            (download, vec!["find", "download"]),
+        ] {
+            let trial = trial.checked();
+            trial.own_calls();
+
+            trial.launcher.update_launcher();
+
+            assert_eq!(trial.own_calls(), calls);
+            let own = trial.launcher.state().own;
+            assert_eq!(own.problem, Some(OwnProblem::UpdateFailed));
+            assert_eq!(own.job, None);
+            assert!(trial.launcher.may_quit());
+        }
+    }
+
+    #[test]
+    fn a_panic_ends_the_update_of_the_launcher() {
+        let mut trial = Trial::new(None)
+            .with_own_update(|| Ok(()))
+            .on_download(|_| panic!("a panic for the test"))
+            .checked();
+
+        trial.launcher.update_launcher();
+        let own = trial.launcher.state().own;
+        assert_eq!(own.problem, Some(OwnProblem::UpdateFailed));
+        assert_eq!(own.job, None);
+
+        trial.launcher.source.download = Box::new(|_| Ok(vec![7]));
+        trial.own_calls();
+        trial.launcher.update_launcher();
+        assert_eq!(trial.own_calls().last(), Some(&"restart"));
+    }
+
+    #[test]
+    fn the_settings_are_saved_before_the_launcher_is_replaced() {
+        let saved = Arc::new(Mutex::new(None));
+        let trial = Trial::new(Some("0.2.0"));
+        let (settings, seen) = (trial.settings.clone(), saved.clone());
+        let trial = trial
+            .with_own_update(move || {
+                *lock(&seen) = Avoided::load(settings.clone()).get(ID).cloned();
+                Ok(())
+            })
+            .checked();
+        // The first attempt to save fails.
+        fs::create_dir(&trial.settings).unwrap();
+        trial.install("0.1.1");
+        fs::remove_dir(&trial.settings).unwrap();
+        assert_eq!(trial.saved(), None);
+
+        trial.launcher.update_launcher();
+
+        assert_eq!(*lock(&saved), Some(version("0.2.0")));
+    }
+
+    #[test]
+    fn quitting_waits_for_the_replacement_and_does_not_restart() {
+        let barrier = Arc::new(Barrier::new(2));
+        let in_place = barrier.clone();
+        let trial = Trial::new(None)
+            .with_own_update(move || {
+                in_place.wait();
+                in_place.wait();
+                Ok(())
+            })
+            .checked();
+        let launcher = &trial.launcher;
+        let (ended, end) = mpsc::channel();
+
+        thread::scope(|scope| {
+            scope.spawn(|| launcher.update_launcher());
+            barrier.wait();
+            scope.spawn(|| {
+                // Shorter than `LONG`, so that a missed end fails without a long wait.
+                let start = Instant::now();
+                launcher.before_exit(Duration::from_secs(10));
+                ended.send(start.elapsed()).unwrap();
+            });
+            let early = end.recv_timeout(Duration::from_millis(100));
+            // Before the assertions, so that a failed one does not leave the thread waiting.
+            barrier.wait();
+
+            assert!(early.is_err(), "it did not wait");
+            assert!(end.recv().unwrap() < Duration::from_secs(5));
+        });
+        assert!(!trial.own_calls().contains(&"restart"));
     }
 
     #[test]
