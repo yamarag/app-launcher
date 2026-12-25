@@ -17,6 +17,9 @@ use semver::Version;
 use tauri::test::mock_builder;
 
 const APPEAR_LIMIT: Duration = Duration::from_secs(60);
+/// Long enough to finish starting, or to crash while doing so.
+const START_TIME: Duration = Duration::from_secs(5);
+const INTERVAL: Duration = Duration::from_millis(100);
 
 fn is_thrown_away() -> bool {
     std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
@@ -93,19 +96,26 @@ impl<'a> Trial<'a> {
         assert_eq!(outcome, Ok(Outcome::Placed));
     }
 
-    fn wait_until_running(&self) {
+    /// Waits for the app to appear and sees that it stays, so that the next step meets an
+    /// app that has started and not one that is still starting.
+    fn wait_until_started(&self) {
         let installed = self.machine.installed(self.app).unwrap();
         let start = Instant::now();
         while !self.machine.is_running(&installed) {
             assert!(start.elapsed() < APPEAR_LIMIT, "it does not appear");
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(INTERVAL);
         }
         say(&format!("it appeared after {:.1?}", start.elapsed()));
+        let appeared = Instant::now();
+        while appeared.elapsed() < START_TIME {
+            assert!(self.machine.is_running(&installed), "it does not stay");
+            thread::sleep(INTERVAL);
+        }
     }
 
     fn open(&self, installed: &Installed) {
         self.machine.open(installed, true).unwrap();
-        self.wait_until_running();
+        self.wait_until_started();
     }
 
     /// Installs the old version, updates it while it runs, and goes back.
@@ -116,11 +126,11 @@ impl<'a> Trial<'a> {
         self.check("opened", old.0, true);
 
         self.install(Some(old.0), new.0, new.1);
-        self.wait_until_running();
+        self.wait_until_started();
         self.check("updated and opened again", new.0, true);
 
         self.install(Some(new.0), old.0, old.1);
-        self.wait_until_running();
+        self.wait_until_started();
         self.check("rolled back and opened again", old.0, true);
     }
 }
