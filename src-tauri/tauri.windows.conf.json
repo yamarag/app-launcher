@@ -1,0 +1,15 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "AppLauncher",
+        "width": 700,
+        "height": 119,
+        "resizable": false,
+        "center": true
+      }
+    ]
+  }
+}
