@@ -41,7 +41,7 @@
 
 ## 入れ方
 
-リリースはまだないので、自分でビルドする。「手元で動かす」の準備をしてから、使う OS で次を実行する。
+リリースはまだないので、自分でビルドする。「手元で動かす」の準備をしてから、使う OS で次を実行する。mise のほかに、[Tauri の前提のページ](https://v2.tauri.app/start/prerequisites/)にあるものと、Windows では `bash`（Git for Windows に入っているものなど。`bun install` がスクリプトの実行に使う）が要る。
 
 ```bash
 # Mac：src-tauri/target/release/bundle/macos/ にできる AppLauncher.app を「アプリケーション」に入れる
