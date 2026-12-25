@@ -101,7 +101,7 @@ impl Machine for MacMachine {
         version: &Version,
         package: &[u8],
     ) -> Result<Prepared, InstallProblem> {
-        let staging = self.staging().map_err(refused_or_failed)?;
+        let staging = self.staging().map_err(place_failed)?;
         unpack(staging, app, version, package).map_err(place_failed)
     }
 
@@ -154,9 +154,11 @@ impl Machine for MacMachine {
     }
 }
 
+/// "App Management" of macOS refuses with `EPERM`. `EACCES`, which has the same `kind`, comes
+/// from the permissions of the files, and no setting of macOS changes those.
 fn refused_or_failed(error: io::Error) -> InstallProblem {
-    match error.kind() {
-        io::ErrorKind::PermissionDenied => InstallProblem::NotAllowed,
+    match error.raw_os_error() {
+        Some(libc::EPERM) => InstallProblem::NotAllowed,
         _ => place_failed(error),
     }
 }
@@ -550,7 +552,33 @@ mod tests {
     }
 
     #[test]
-    fn says_when_the_app_may_not_be_changed() {
+    fn says_when_macos_does_not_let_the_app_be_changed() {
+        let computer = Computer::new();
+        let app = computer.add(USUAL, APP.mac.bundle_id, "0.1.1");
+        let installed = computer.installed();
+        let prepared = computer.prepare("0.2.0", &own_package("0.2.0")).unwrap();
+
+        // The same error as for an app that "App Management" protects.
+        let lock = |flag| {
+            let changed = Command::new("/usr/bin/chflags")
+                .arg(flag)
+                .arg(&app)
+                .status();
+            assert!(changed.unwrap().success());
+        };
+        lock("uchg");
+        let placed = computer.machine.place(APP, installed.as_ref(), prepared);
+        lock("nouchg");
+
+        assert_eq!(placed, Err(InstallProblem::NotAllowed));
+        assert_eq!(files_of(&app), "0.1.1");
+        assert_eq!(computer.left_over(), [""; 0]);
+    }
+
+    /// As for a user who is not an administrator. Allowing the launcher in the settings of
+    /// macOS would not help.
+    #[test]
+    fn a_folder_without_permission_is_only_a_failure() {
         for number in [None, Some("0.1.1")] {
             let computer = Computer::new();
             let app = number.map(|number| computer.add(USUAL, APP.mac.bundle_id, number));
@@ -565,7 +593,7 @@ mod tests {
             let placed = computer.machine.place(APP, installed.as_ref(), prepared);
             allow(0o755);
 
-            assert_eq!(placed, Err(InstallProblem::NotAllowed));
+            assert_eq!(placed, Err(InstallProblem::PlaceFailed));
             assert_eq!(app.as_deref().map(files_of).as_deref(), number);
             assert_eq!(computer.left_over(), [""; 0]);
         }
@@ -582,7 +610,7 @@ mod tests {
         let problem = computer.prepare("0.2.0", &own_package("0.2.0")).err();
         allow(0o755);
 
-        assert_eq!(problem, Some(InstallProblem::NotAllowed));
+        assert_eq!(problem, Some(InstallProblem::PlaceFailed));
         assert_eq!(computer.names(), [""; 0]);
         assert_eq!(computer.left_over(), [""; 0]);
     }

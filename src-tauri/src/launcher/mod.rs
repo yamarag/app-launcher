@@ -18,7 +18,7 @@ use tauri::{App, AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 use crate::avoided::Avoided;
 use crate::catalog::{CATALOG, ManagedApp};
-use crate::installer::{self, Installed, Machine, Outcome};
+use crate::installer::{self, Installed, Machine, Report};
 use crate::machine::ThisMachine;
 use crate::releases::{self, FetchProblem};
 use crate::status::Latest;
@@ -245,10 +245,17 @@ impl<S: Source, M: Machine> Launcher<S, M> {
         });
         let Some(from) = begun else { return };
 
-        let result = caught(|| self.download_and_place(app, from.as_ref(), version))
+        let report = caught(|| self.download_and_place(app, from.as_ref(), version))
             .unwrap_or(Err(Problem::PlaceFailed));
+        let left_closed = report.is_ok_and(|report| report.left_closed);
+        let result = report.and_then(|report| Ok(report.result?));
         caught(|| self.read(app));
-        self.change(|book| book.finish_install(result));
+        self.change(|book| {
+            book.finish_install(result);
+            if left_closed {
+                book.left_closed(id);
+            }
+        });
         self.save_avoided();
     }
 
@@ -257,7 +264,7 @@ impl<S: Source, M: Machine> Launcher<S, M> {
         app: &ManagedApp,
         from: Option<&Version>,
         version: &Version,
-    ) -> Result<Outcome, Problem> {
+    ) -> Result<Report, Problem> {
         let package = self.source.download(app, version, &mut |bytes, total| {
             self.change(|book| book.received(bytes, total));
         })?;
@@ -265,8 +272,13 @@ impl<S: Source, M: Machine> Launcher<S, M> {
             // The launcher is quitting, so nobody sees this.
             return Err(Problem::PlaceFailed);
         }
-        let outcome = installer::install(&self.machine, app, from, version, &package)?;
-        Ok(outcome)
+        Ok(installer::install(
+            &self.machine,
+            app,
+            from,
+            version,
+            &package,
+        ))
     }
 
     pub fn open(&self, id: &str) {
@@ -454,9 +466,9 @@ mod tests {
         }
     }
 
-    /// An app that is never running.
     struct FakeMachine {
         installed: Mutex<Option<Version>>,
+        running: Mutex<bool>,
         place: Place,
         opens: bool,
         /// Whether it was in the background, for each time the app was opened.
@@ -488,10 +500,11 @@ mod tests {
         }
 
         fn is_running(&self, _: &Installed) -> bool {
-            false
+            *lock(&self.running)
         }
 
         fn close(&self, _: &Installed) -> Closing {
+            *lock(&self.running) = false;
             Closing::Closed
         }
 
@@ -534,6 +547,7 @@ mod tests {
             };
             let machine = FakeMachine {
                 installed: Mutex::new(installed.map(version)),
+                running: Mutex::new(false),
                 place: Box::new(|| Ok(())),
                 opens: true,
                 opened: Mutex::default(),
@@ -729,6 +743,20 @@ mod tests {
             assert_eq!(trial.app().installed.as_deref(), Some("0.1.1"));
             assert_eq!(trial.app().job, None);
         }
+    }
+
+    #[test]
+    fn an_app_that_cannot_be_opened_again_is_told() {
+        let mut trial = Trial::new(Some("0.1.1")).checked();
+        *lock(&trial.launcher.machine.running) = true;
+        trial.launcher.machine.opens = false;
+
+        trial.install("0.2.0");
+
+        assert_eq!(trial.app().installed.as_deref(), Some("0.2.0"));
+        assert_eq!(trial.app().problem, Some(Problem::OpenFailed));
+        assert_eq!(trial.app().tried, None);
+        assert_eq!(*lock(&trial.launcher.machine.opened), [true]);
     }
 
     #[test]

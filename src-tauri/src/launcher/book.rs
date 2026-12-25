@@ -347,6 +347,14 @@ impl Book {
         }
     }
 
+    /// The install that has just finished closed the app and could not open it again.
+    /// When the install failed too, the row tells why that happened instead.
+    pub fn left_closed(&mut self, id: &str) {
+        if let Some(app) = self.app_mut(id) {
+            app.problem.get_or_insert((Problem::OpenFailed, None));
+        }
+    }
+
     pub fn can_open(&self, id: &str) -> bool {
         self.app(id).is_some() && self.job(id).is_none()
     }
@@ -900,6 +908,22 @@ mod tests {
 
         assert!(book.begin_install("one", &version("0.1.1")));
         assert!(!book.start_placing());
+    }
+
+    #[test]
+    fn an_app_that_an_install_left_closed_is_told() {
+        let mut book = book_with(Some("0.1.1"));
+        install(&mut book, "0.2.0");
+        book.left_closed("one");
+        assert_eq!(one(&book).problem, Some(Problem::OpenFailed));
+        assert_eq!(one(&book).tried, None);
+        assert_eq!(one(&book).situation, Situation::Latest);
+
+        // Why the install failed matters more.
+        fail(&mut book, "0.1.1", Problem::PlaceFailed);
+        book.left_closed("one");
+        assert_eq!(one(&book).problem, Some(Problem::PlaceFailed));
+        assert_eq!(one(&book).tried.as_deref(), Some("0.1.1"));
     }
 
     #[test]

@@ -90,7 +90,7 @@ mod elsewhere {
 
             assert_eq!(machine.installed(app), None);
             assert_eq!(
-                install(&machine, app, None, &Version::new(0, 2, 0), b"package"),
+                install(&machine, app, None, &Version::new(0, 2, 0), b"package").result,
                 Err(InstallProblem::PlaceFailed)
             );
         }

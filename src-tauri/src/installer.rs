@@ -30,6 +30,14 @@ pub enum Outcome {
     ChangedMeanwhile,
 }
 
+/// How an install ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Report {
+    pub result: Result<Outcome, InstallProblem>,
+    /// The app was running and is not any more, because it could not be opened again.
+    pub left_closed: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closing {
     Closed,
@@ -80,6 +88,22 @@ pub fn install<M: Machine>(
     from: Option<&Version>,
     version: &Version,
     package: &[u8],
+) -> Report {
+    let mut left_closed = false;
+    let result = replace(machine, app, from, version, package, &mut left_closed);
+    Report {
+        result,
+        left_closed,
+    }
+}
+
+fn replace<M: Machine>(
+    machine: &M,
+    app: &ManagedApp,
+    from: Option<&Version>,
+    version: &Version,
+    package: &[u8],
+    left_closed: &mut bool,
 ) -> Result<Outcome, InstallProblem> {
     // While the app is still running, so that a bad package interrupts nothing.
     let prepared = machine.prepare(app, version, package)?;
@@ -101,7 +125,7 @@ pub fn install<M: Machine>(
         let closing = machine.close(running);
         if closing == Closing::Refused {
             // It may have quit after the wait ended.
-            open_if_closed(machine, running);
+            *left_closed = !open_if_closed(machine, running);
             return Err(InstallProblem::CloseFailed);
         }
 
@@ -109,7 +133,7 @@ pub fn install<M: Machine>(
         current = machine.installed(app);
         if version_of(&current) != from {
             if let Some(changed) = &current {
-                open_if_closed(machine, changed);
+                *left_closed = !open_if_closed(machine, changed);
             }
             return Ok(Outcome::ChangedMeanwhile);
         }
@@ -139,11 +163,11 @@ pub fn install<M: Machine>(
     if running.is_some()
         && let Some(installed) = after.or(current)
     {
-        if result.is_ok() {
-            open(machine, &installed);
+        *left_closed = !if result.is_ok() {
+            open(machine, &installed)
         } else {
-            open_if_closed(machine, &installed);
-        }
+            open_if_closed(machine, &installed)
+        };
     }
     result
 }
@@ -152,17 +176,18 @@ fn version_of(installed: &Option<Installed>) -> Option<&Version> {
     installed.as_ref().map(|installed| &installed.version)
 }
 
-fn open_if_closed<M: Machine>(machine: &M, installed: &Installed) {
-    if !machine.is_running(installed) {
-        open(machine, installed);
-    }
+/// `false` when it is closed and cannot be opened.
+fn open_if_closed<M: Machine>(machine: &M, installed: &Installed) -> bool {
+    machine.is_running(installed) || open(machine, installed)
 }
 
-/// In the background. A failure to open does not change what was installed.
-fn open<M: Machine>(machine: &M, installed: &Installed) {
-    if let Err(error) = machine.open(installed, true) {
+/// In the background. `false` is a failure, which does not change what was installed.
+fn open<M: Machine>(machine: &M, installed: &Installed) -> bool {
+    let opened = machine.open(installed, true);
+    if let Err(error) = &opened {
         eprintln!("cannot open {}: {error}", installed.path.display());
     }
+    opened.is_ok()
 }
 
 #[cfg(test)]
@@ -236,9 +261,16 @@ mod tests {
         }
 
         /// From 0.1.0, or from nothing, to 0.2.0.
-        fn update(&self, from: Option<&str>) -> Result<Outcome, InstallProblem> {
+        fn report(&self, from: Option<&str>) -> Report {
             let from = from.map(version);
             install(self, &CATALOG[0], from.as_ref(), &version("0.2.0"), PACKAGE)
+        }
+
+        /// When no app is left closed.
+        fn update(&self, from: Option<&str>) -> Result<Outcome, InstallProblem> {
+            let report = self.report(from);
+            assert!(!report.left_closed);
+            report.result
         }
     }
 
@@ -734,7 +766,36 @@ mod tests {
         );
         machine.opens = false;
 
-        assert_eq!(machine.update(Some("0.1.0")), Ok(Outcome::Placed));
+        let report = machine.report(Some("0.1.0"));
+
+        assert_eq!(report.result, Ok(Outcome::Placed));
+        assert!(report.left_closed);
         assert_eq!(machine.calls().last(), Some(&open(at("0.2.0"))));
+    }
+
+    #[test]
+    fn an_app_that_cannot_be_opened_is_left_closed_whatever_happened() {
+        // It updated itself while closing.
+        let changed = Fake::new([Some(at("0.1.0")), Some(at("0.2.0"))], [true, false]);
+        // It quit after the wait had ended.
+        let mut refused = Fake::new([Some(at("0.1.0"))], [true, false]);
+        refused.closing = Closing::Refused;
+        let mut failed = Fake::new(
+            [Some(at("0.1.0")), Some(at("0.1.0")), Some(at("0.1.0"))],
+            [true, false, false],
+        );
+        failed.place = Err(InstallProblem::PlaceFailed);
+
+        for (mut machine, result) in [
+            (changed, Ok(Outcome::ChangedMeanwhile)),
+            (refused, Err(InstallProblem::CloseFailed)),
+            (failed, Err(InstallProblem::PlaceFailed)),
+        ] {
+            machine.opens = false;
+            let report = machine.report(Some("0.1.0"));
+
+            assert_eq!(report.result, result);
+            assert!(report.left_closed, "{result:?}");
+        }
     }
 }
