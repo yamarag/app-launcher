@@ -52,6 +52,12 @@ struct GithubRelease {
     tag_name: String,
     draft: bool,
     prerelease: bool,
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
 }
 
 /// The version of the latest release. A release without a file for this PC is
@@ -133,12 +139,11 @@ async fn versions_from<R: Runtime>(
                 Ok((_, announced)) if announced == version => true,
                 // `download` would refuse it. It may be put right later.
                 Ok(_) => continue,
-                // Nothing certain: the plugin gives `ReleaseNotFound` for every status that
-                // is not a success (404, but also 429 and 5xx), and the information may not
-                // be readable.
-                Err(Error::ReleaseNotFound | Error::Serialization(_) | Error::Semver(_)) => {
-                    continue;
-                }
+                // It cannot be read. That may be put right later too.
+                Err(Error::Serialization(_) | Error::Semver(_)) => continue,
+                // The release has the information, so `ReleaseNotFound`, which the plugin
+                // gives for every status that is not a success (429 and 5xx too), is a
+                // failure of the whole list. An incomplete list would replace a good one.
                 Err(error) => match fetch_problem(&error) {
                     FetchProblem::Unsupported => false,
                     problem => return Err(problem),
@@ -229,11 +234,18 @@ async fn release_list(url: Url) -> Result<Vec<GithubRelease>, reqwest::Error> {
         .await
 }
 
-/// The versions of the published releases, newest first. A tag is `v` and the version.
+/// The versions of the published releases with update information, newest first. A tag is `v`
+/// and the version.
 fn release_versions(body: &[GithubRelease]) -> Vec<Version> {
     let mut versions: Vec<Version> = body
         .iter()
         .filter(|release| !release.draft && !release.prerelease)
+        .filter(|release| {
+            release
+                .assets
+                .iter()
+                .any(|asset| asset.name == "latest.json")
+        })
         .filter_map(|release| release.tag_name.strip_prefix('v'))
         .filter_map(|number| Version::parse(number).ok())
         .filter(|version| version.pre.is_empty())
@@ -428,15 +440,32 @@ mod tests {
             tag_name: tag.to_string(),
             draft,
             prerelease,
+            assets: vec![GithubAsset {
+                name: "latest.json".into(),
+            }],
         }
     }
 
+    /// Releases as the API lists them, each with update information.
     fn release_list(tags: &[&str]) -> String {
-        let releases: Vec<_> = tags
+        let releases = tags.iter().map(|tag| (*tag, "latest.json"));
+        release_list_with(&releases.collect::<Vec<_>>())
+    }
+
+    /// Releases with the name of the asset that each has besides the file of the app.
+    fn release_list_with(releases: &[(&str, &str)]) -> String {
+        let asset = |name: &str| {
+            serde_json::json!({
+                "name": name, "label": "", "state": "uploaded", "size": 456,
+                "content_type": "application/octet-stream"
+            })
+        };
+        let releases: Vec<_> = releases
             .iter()
-            .map(|tag| {
+            .map(|(tag, name)| {
                 serde_json::json!({
-                    "tag_name": tag, "draft": false, "prerelease": false, "name": "ignored"
+                    "tag_name": tag, "draft": false, "prerelease": false, "name": "ignored",
+                    "assets": [asset("app_universal.app.tar.gz"), asset(name)]
                 })
             })
             .collect();
@@ -673,9 +702,10 @@ mod tests {
     #[test]
     fn only_versions_with_a_file_for_this_computer_are_offered() {
         let server = Server::start();
-        // 0.1.0 has no update information, and 0.0.2 announces a different version.
+        // The information of 0.1.0 cannot be read, and 0.0.2 announces a different version.
         let tags = ["v0.0.2", "v0.1.0", "v0.2.0", "v0.3.0"];
         server.serve("/releases", 200, release_list(&tags));
+        server.serve("/0.1.0.json", 200, "{}");
         server.publish_for_another_computer("0.3.0");
         server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
         server.publish("0.0.1", OLD_FILE, OLD_SIGNATURE);
@@ -703,6 +733,49 @@ mod tests {
         assert_eq!(list(&server, &known), Ok(vec![version("0.2.0")]));
         // What is certain is not asked again.
         assert_eq!(server.paths(), ["/releases", "/0.1.0.json", "/0.0.2.json"]);
+    }
+
+    #[test]
+    fn a_release_without_update_information_is_left_out() {
+        let server = Server::start();
+        let releases = [
+            ("v0.3.0", "latest.json.sig"),
+            ("v0.2.0", "latest.json"),
+            ("v0.1.0", "Latest.json"),
+        ];
+        server.serve("/releases", 200, release_list_with(&releases));
+        server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
+
+        assert_eq!(list(&server, &Mutex::default()), Ok(vec![version("0.2.0")]));
+        // The others are not asked for.
+        assert_eq!(server.paths(), ["/releases", "/0.2.0.json"]);
+    }
+
+    #[test]
+    fn update_information_that_does_not_arrive_fails_the_whole_list() {
+        // The list says that it is there, so even 404 is not an answer.
+        for status in [429, 503, 404] {
+            let server = Server::start();
+            let tags = ["v0.3.0", "v0.2.0", "v0.1.0"];
+            server.serve("/releases", 200, release_list(&tags));
+            server.publish("0.3.0", NEW_FILE, NEW_SIGNATURE);
+            server.serve("/0.2.0.json", status, "");
+            server.publish("0.1.0", OLD_FILE, OLD_SIGNATURE);
+            let known = Mutex::default();
+
+            assert_eq!(
+                list(&server, &known),
+                Err(FetchProblem::Unreachable),
+                "{status}"
+            );
+
+            // The next time only what is missing is asked for.
+            server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
+            server.requests.lock().unwrap().clear();
+            let all = ["0.3.0", "0.2.0", "0.1.0"].map(version);
+            assert_eq!(list(&server, &known), Ok(all.into()), "{status}");
+            assert_eq!(server.paths(), ["/releases", "/0.2.0.json", "/0.1.0.json"]);
+        }
     }
 
     #[test]
