@@ -1,53 +1,95 @@
 //! Looks at the processes that run on this computer.
 
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+const ATTEMPTS: u32 = 3;
+const PAUSE: Duration = Duration::from_millis(100);
+
+/// The processes could not be listed, so nothing can be said about any of them. Whoever asks
+/// has to go on as if the answer were the one that stops an install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unknown;
 
 /// The processes that were started from this executable, not from another one of the same
 /// name.
-pub fn pids_of(exe: &Path) -> Vec<u32> {
+pub fn pids_of(exe: &Path) -> Result<Vec<u32>, Unknown> {
     let wanted = comparable(exe);
     let Some(name) = wanted.file_name() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always);
-    let Some(system) = processes(kind) else {
-        return Vec::new();
-    };
+    let system = list(ProcessRefreshKind::nothing().with_exe(UpdateKind::Always))?;
     let candidates = system.processes().values();
-    candidates
-        .filter(|process| {
-            process.exe().is_some_and(|exe| {
-                // The names are compared first, so that few paths have to be looked up.
-                without_case(exe).file_name() == Some(name) && comparable(exe) == wanted
-            })
+    let running = candidates.filter(|process| {
+        process.exe().is_some_and(|exe| {
+            // The names are compared first, so that few paths have to be looked up.
+            without_case(exe).file_name() == Some(name) && comparable(exe) == wanted
         })
-        .map(|process| process.pid().as_u32())
-        .collect()
+    });
+    Ok(running.map(|process| process.pid().as_u32()).collect())
+}
+
+/// Whether a process was started from this executable. `true` when that is unknown.
+pub fn may_be_running(exe: &Path) -> bool {
+    pids_of(exe) != Ok(Vec::new())
 }
 
 /// Whether a process has a name for which `name` says yes. A name is that of the executable,
 /// without its folder.
-pub fn is_any_running(name: impl Fn(&str) -> bool) -> bool {
-    processes(ProcessRefreshKind::nothing()).is_some_and(|system| {
-        let mut processes = system.processes().values();
-        processes.any(|process| name(&process.name().to_string_lossy()))
-    })
+pub fn is_any_running(name: impl Fn(&str) -> bool) -> Result<bool, Unknown> {
+    let system = list(ProcessRefreshKind::nothing())?;
+    let mut processes = system.processes().values();
+    Ok(processes.any(|process| name(&process.name().to_string_lossy())))
 }
 
-fn processes(kind: ProcessRefreshKind) -> Option<System> {
-    match System::new() {
-        Ok(mut system) => {
-            // Only processes: on Linux their threads would be listed too.
-            system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind.without_tasks());
-            Some(system)
+fn list(kind: ProcessRefreshKind) -> Result<System, Unknown> {
+    let own = Pid::from_u32(std::process::id());
+    for attempt in 0..ATTEMPTS {
+        if attempt > 0 {
+            thread::sleep(PAUSE);
         }
-        Err(error) => {
-            eprintln!("cannot look at the processes: {error:?}");
-            None
+        let Ok(mut system) = System::new() else {
+            continue;
+        };
+        refresh(&mut system, kind);
+        // `sysinfo` does not say why it failed. A list without the launcher itself is not
+        // complete, and an empty one least of all.
+        if system.process(own).is_some() {
+            return Ok(system);
         }
     }
+    eprintln!("cannot list the processes");
+    Err(Unknown)
+}
+
+fn refresh(system: &mut System, kind: ProcessRefreshKind) {
+    #[cfg(test)]
+    if fails_now() {
+        return;
+    }
+    // Only processes: on Linux their threads would be listed too.
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind.without_tasks());
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAILURES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Leaves the next lists of this thread empty, as when the system refuses to give one.
+#[cfg(test)]
+pub(super) fn next_lists_fail(count: u32) {
+    FAILURES.set(count);
+}
+
+#[cfg(test)]
+fn fails_now() -> bool {
+    let left = FAILURES.get();
+    FAILURES.set(left.saturating_sub(1));
+    left > 0
 }
 
 /// The same for every way to write the path of a file: through symbolic links, with `\\?\`
@@ -63,7 +105,7 @@ fn without_case(path: &Path) -> PathBuf {
 
 /// Also without `\\?\`, which `canonicalize` adds but a path that cannot be looked up lacks.
 #[cfg(target_os = "windows")]
-fn without_case(path: &Path) -> PathBuf {
+pub(super) fn without_case(path: &Path) -> PathBuf {
     let path = path.to_string_lossy().to_lowercase();
     path.strip_prefix(r"\\?\").unwrap_or(&path).into()
 }
@@ -84,7 +126,11 @@ mod tests {
 
     #[test]
     fn finds_the_processes_of_a_program() {
-        assert!(pids_of(&this_program()).contains(&std::process::id()));
+        assert!(
+            pids_of(&this_program())
+                .unwrap()
+                .contains(&std::process::id())
+        );
     }
 
     #[test]
@@ -92,9 +138,9 @@ mod tests {
         let folder = tempdir().unwrap();
         let other = folder.path().join(this_program().file_name().unwrap());
 
-        assert_eq!(pids_of(&other), [0; 0], "a missing file");
+        assert_eq!(pids_of(&other), Ok(vec![]), "a missing file");
         fs::write(&other, "").unwrap();
-        assert_eq!(pids_of(&other), [0; 0]);
+        assert_eq!(pids_of(&other), Ok(vec![]));
     }
 
     #[cfg(unix)]
@@ -106,7 +152,7 @@ mod tests {
         std::os::unix::fs::symlink(program.parent().unwrap(), &link).unwrap();
 
         let linked = link.join(program.file_name().unwrap());
-        assert!(pids_of(&linked).contains(&std::process::id()));
+        assert!(pids_of(&linked).unwrap().contains(&std::process::id()));
     }
 
     #[cfg(target_os = "windows")]
@@ -118,7 +164,7 @@ mod tests {
         let verbatim = program.canonicalize().unwrap();
 
         for path in [upper, verbatim] {
-            let pids = pids_of(&path);
+            let pids = pids_of(&path).unwrap();
             assert!(pids.contains(&std::process::id()), "{}", path.display());
         }
     }
@@ -129,9 +175,33 @@ mod tests {
         let own = program.file_name().unwrap().to_str().unwrap();
 
         // Linux cuts long names.
-        assert!(is_any_running(
-            |name| !name.is_empty() && own.starts_with(name)
-        ));
-        assert!(!is_any_running(|name| name == "no-such-program-0.0.0"));
+        let is_own = |name: &str| !name.is_empty() && own.starts_with(name);
+        assert_eq!(is_any_running(is_own), Ok(true));
+        let is_other = |name: &str| name == "no-such-program-0.0.0";
+        assert_eq!(is_any_running(is_other), Ok(false));
+    }
+
+    #[test]
+    fn a_failed_list_is_not_an_empty_one() {
+        let missing = Path::new("/no such program");
+        assert_eq!(pids_of(missing), Ok(vec![]));
+        assert!(!may_be_running(missing));
+
+        next_lists_fail(u32::MAX);
+        assert_eq!(pids_of(missing), Err(Unknown));
+        assert_eq!(is_any_running(|_| true), Err(Unknown));
+        assert!(may_be_running(missing));
+    }
+
+    #[test]
+    fn a_list_is_asked_for_again() {
+        next_lists_fail(ATTEMPTS - 1);
+        let running = pids_of(&this_program()).unwrap();
+        assert!(running.contains(&std::process::id()));
+
+        next_lists_fail(ATTEMPTS);
+        assert_eq!(pids_of(&this_program()), Err(Unknown));
+        // It used up the failures, so it did not give up early.
+        assert!(pids_of(&this_program()).is_ok());
     }
 }

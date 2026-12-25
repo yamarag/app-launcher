@@ -25,7 +25,7 @@ use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
 use super::place_failed;
-use super::processes::{is_any_running, pids_of};
+use super::processes::{Unknown, is_any_running, may_be_running, without_case};
 use crate::catalog::ManagedApp;
 use crate::installer::{Closing, InstallProblem, Installed, Machine};
 
@@ -79,18 +79,11 @@ impl Machine for WindowsMachine {
     }
 
     fn wait_for_other_installer(&self, app: &ManagedApp) -> bool {
-        let start = Instant::now();
-        while installer_runs(app.windows.uninstall_key) {
-            if start.elapsed() >= OTHER_INSTALLER_LIMIT {
-                return false;
-            }
-            thread::sleep(INTERVAL);
-        }
-        true
+        wait_for_installer(app.windows.uninstall_key, OTHER_INSTALLER_LIMIT)
     }
 
     fn is_running(&self, installed: &Installed) -> bool {
-        !pids_of(&installed.path).is_empty()
+        may_be_running(&installed.path)
     }
 
     fn close(&self, _: &Installed) -> Closing {
@@ -118,16 +111,30 @@ impl Machine for WindowsMachine {
 
     /// An app on Windows decides itself whether its window comes to the front.
     fn open(&self, installed: &Installed, _: bool) -> io::Result<()> {
-        // Its files may be half replaced.
-        if product_of(&installed.path).is_some_and(|product| installer_runs(&product)) {
-            return Err(io::Error::other("the app is being installed"));
+        let products = products_at(&installed.path, uninstall_entries());
+        if products.is_empty() {
+            let path = installed.path.display();
+            eprintln!("no uninstall entry for {path}, so its installer may be running unseen");
         }
-        let mut app = command(&installed.path);
-        if let Some(folder) = installed.path.parent() {
-            app.current_dir(folder);
-        }
-        app.spawn().map(drop)
+        open_unless_installing(&installed.path, &products)
     }
+}
+
+/// Refuses while an installer of one of the products runs, or when that is unknown: the files
+/// of the program may be half replaced.
+fn open_unless_installing(program: &Path, products: &[String]) -> io::Result<()> {
+    for product in products {
+        match installer_runs(product) {
+            Ok(false) => {}
+            Ok(true) => return Err(io::Error::other(format!("{product} is being installed"))),
+            Err(Unknown) => return Err(io::Error::other("its installer may be running")),
+        }
+    }
+    let mut app = command(program);
+    if let Some(folder) = program.parent() {
+        app.current_dir(folder);
+    }
+    app.spawn().map(drop)
 }
 
 /// A program that shares neither a console nor the input and output with the launcher.
@@ -193,8 +200,20 @@ fn is_installer_of(product: &str, process: &str) -> bool {
         .is_some_and(|version| Version::parse(version).is_ok())
 }
 
-fn installer_runs(product: &str) -> bool {
+fn installer_runs(product: &str) -> Result<bool, Unknown> {
     is_any_running(|process| is_installer_of(product, process))
+}
+
+/// Whether no installer of the product runs any more, as far as that is known.
+fn wait_for_installer(product: &str, limit: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        match installer_runs(product) {
+            Ok(false) => return true,
+            Ok(true) if start.elapsed() < limit => thread::sleep(INTERVAL),
+            Ok(true) | Err(Unknown) => return false,
+        }
+    }
 }
 
 /// Where the uninstall entry says that the app is.
@@ -206,13 +225,30 @@ fn install_folder(uninstall_key: &str) -> Option<PathBuf> {
     Some(without_quotes(&folder).into())
 }
 
-/// The product that was installed into the folder of the program.
-fn product_of(program: &Path) -> Option<String> {
-    let entries = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(UNINSTALL)
-        .ok()?;
-    let mut products = entries.enum_keys().filter_map(Result::ok);
-    products.find(|product| install_folder(product).as_deref() == program.parent())
+/// Every uninstall entry that names a folder: the product and the folder.
+fn uninstall_entries() -> Vec<(String, PathBuf)> {
+    let Ok(entries) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(UNINSTALL) else {
+        return Vec::new();
+    };
+    let products = entries.enum_keys().filter_map(Result::ok);
+    products
+        .filter_map(|product| {
+            let folder = install_folder(&product)?;
+            Some((product, folder))
+        })
+        .collect()
+}
+
+/// The products that were installed into the folder of the program. More than one when an
+/// entry was left behind, and then any of them may be the right one.
+fn products_at(program: &Path, entries: Vec<(String, PathBuf)>) -> Vec<String> {
+    let Some(wanted) = program.parent().map(without_case) else {
+        return Vec::new();
+    };
+    let here = entries
+        .into_iter()
+        .filter(|(_, folder)| without_case(folder) == wanted);
+    here.map(|(product, _)| product).collect()
 }
 
 fn without_quotes(text: &str) -> &str {
@@ -257,8 +293,11 @@ fn program_version(program: &Path) -> Option<Version> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Child;
+
     use tempfile::tempdir;
 
+    use super::super::processes::next_lists_fail;
     use super::*;
     use crate::catalog::CATALOG;
 
@@ -359,5 +398,118 @@ mod tests {
         }
         // Until the shell has left the folder, it cannot be deleted.
         thread::sleep(INTERVAL);
+    }
+
+    #[test]
+    fn the_product_is_found_by_the_folder_of_the_program() {
+        let entries = || {
+            let entry = |product: &str, folder: &str| (product.to_string(), folder.into());
+            vec![
+                entry("Other", r"C:\Apps\Other"),
+                entry("ディスプレイ切り替え", r"C:\Apps\Screens\"),
+                entry("Without a folder", ""),
+                entry("Inside", r"C:\Apps\Screens\Tool"),
+                entry("Left behind", r"c:\apps\SCREENS"),
+            ]
+        };
+        let products = |program: &str| products_at(Path::new(program), entries());
+
+        assert_eq!(products(r"C:\Apps\Other\app.exe"), ["Other"]);
+        assert_eq!(
+            products(r"C:\Apps\Screens\app.exe"),
+            ["ディスプレイ切り替え", "Left behind"]
+        );
+        assert_eq!(products(r"C:\Apps\app.exe"), [""; 0]);
+    }
+
+    /// Set for the copy of the tests that stands in for an installer.
+    const STAND_IN: &str = "APP_LAUNCHER_STAND_IN";
+
+    /// A harmless program with the name of an installer. It ends when its input does.
+    struct StandIn {
+        program: Child,
+        _folder: TempDir,
+    }
+
+    impl StandIn {
+        fn start(product: &str) -> Self {
+            let folder = tempdir().unwrap();
+            let name = installer_name(product, &Version::new(0, 0, 1));
+            let copy = folder.path().join(name);
+            fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+            let program = command(&copy)
+                .args([
+                    "--exact",
+                    "machine::windows::tests::stands_in_for_an_installer",
+                ])
+                .env(STAND_IN, "1")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            Self {
+                program,
+                _folder: folder,
+            }
+        }
+
+        fn end(mut self) {
+            drop(self.program.stdin.take());
+            assert!(self.program.wait().unwrap().success());
+        }
+    }
+
+    /// Does nothing unless a test here starts it.
+    #[test]
+    fn stands_in_for_an_installer() {
+        if std::env::var_os(STAND_IN).is_some() {
+            io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_app_is_not_opened_while_its_installer_runs() {
+        let product = "AppLauncherOpenTest";
+        let products = ["Another".to_string(), product.to_string()];
+        // Prints a name and ends.
+        let program = system_program("hostname.exe");
+
+        let installer = StandIn::start(product);
+        let refused = open_unless_installing(&program, &products).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "AppLauncherOpenTest is being installed"
+        );
+        assert!(open_unless_installing(&program, &products[..1]).is_ok());
+
+        installer.end();
+        assert!(open_unless_installing(&program, &products).is_ok());
+    }
+
+    #[test]
+    fn waiting_for_another_installer_has_a_limit() {
+        let product = "AppLauncherWaitTest";
+        let installer = StandIn::start(product);
+        let start = Instant::now();
+        assert!(!wait_for_installer(product, Duration::from_millis(500)));
+        assert!(start.elapsed() >= Duration::from_millis(500));
+
+        installer.end();
+        assert!(wait_for_installer(product, Duration::ZERO));
+    }
+
+    #[test]
+    fn nothing_is_replaced_or_opened_while_the_processes_are_unknown() {
+        let machine = WindowsMachine::new();
+        let program = system_program("hostname.exe");
+        let installed = Installed {
+            version: Version::new(0, 1, 0),
+            path: program.clone(),
+        };
+
+        next_lists_fail(u32::MAX);
+        assert!(!machine.wait_for_other_installer(&CATALOG[0]));
+        assert!(machine.is_running(&installed));
+        let refused = open_unless_installing(&program, &["Product".to_string()]).unwrap_err();
+        assert_eq!(refused.to_string(), "its installer may be running");
     }
 }

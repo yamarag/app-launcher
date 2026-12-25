@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tempfile::TempDir;
 
 use super::place_failed;
-use super::processes::pids_of;
+use super::processes::{may_be_running, pids_of};
 use crate::catalog::ManagedApp;
 use crate::installer::{Closing, InstallProblem, Installed, Machine};
 
@@ -63,30 +63,11 @@ impl MacMachine {
         }
     }
 
-    fn unpack(&self, app: &ManagedApp, version: &Version, package: &[u8]) -> io::Result<Prepared> {
+    fn staging(&self) -> io::Result<TempDir> {
         // Hidden, for when it has to be in `/Applications`.
-        let staging = tempfile::Builder::new()
+        tempfile::Builder::new()
             .prefix(".app-launcher-")
-            .tempdir_in(staging_parent(&self.folder, &self.temp)?)?;
-        unpack_into(staging.path(), package)?;
-
-        let mut apps = apps_in(staging.path())?;
-        let (Some(unpacked), None) = (apps.pop(), apps.pop()) else {
-            return Err(io::Error::other(
-                "the package does not hold exactly one app",
-            ));
-        };
-        let info = info(&unpacked).ok_or_else(|| io::Error::other("`Info.plist` is unreadable"))?;
-        if info.id != app.mac.bundle_id || info.version != *version {
-            let found = format!("the package holds {} {}", info.id, info.version);
-            return Err(io::Error::other(found));
-        }
-        // Everyone who uses this computer can open it, whatever the package says.
-        fs::set_permissions(&unpacked, fs::Permissions::from_mode(0o755))?;
-        Ok(Prepared {
-            app: unpacked,
-            staging,
-        })
+            .tempdir_in(staging_parent(&self.folder, &self.temp)?)
     }
 }
 
@@ -120,7 +101,8 @@ impl Machine for MacMachine {
         version: &Version,
         package: &[u8],
     ) -> Result<Prepared, InstallProblem> {
-        self.unpack(app, version, package).map_err(place_failed)
+        let staging = self.staging().map_err(refused_or_failed)?;
+        unpack(staging, app, version, package).map_err(place_failed)
     }
 
     fn wait_for_other_installer(&self, _: &ManagedApp) -> bool {
@@ -128,7 +110,7 @@ impl Machine for MacMachine {
     }
 
     fn is_running(&self, installed: &Installed) -> bool {
-        executable(&installed.path).is_some_and(|exe| !pids_of(&exe).is_empty())
+        executable(&installed.path).is_some_and(|exe| may_be_running(&exe))
     }
 
     fn close(&self, installed: &Installed) -> Closing {
@@ -153,10 +135,7 @@ impl Machine for MacMachine {
                 rename(&prepared.app, &new, libc::RENAME_EXCL)
             }
         };
-        moved.map_err(|error| match error.kind() {
-            io::ErrorKind::PermissionDenied => InstallProblem::NotAllowed,
-            _ => place_failed(error),
-        })?;
+        moved.map_err(refused_or_failed)?;
         if let Err(error) = prepared.staging.close() {
             eprintln!("cannot delete the replaced version: {error}");
         }
@@ -172,6 +151,13 @@ impl Machine for MacMachine {
         } else {
             Err(io::Error::other(format!("`open` ended with {status}")))
         }
+    }
+}
+
+fn refused_or_failed(error: io::Error) -> InstallProblem {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => InstallProblem::NotAllowed,
+        _ => place_failed(error),
     }
 }
 
@@ -192,7 +178,9 @@ fn apps_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(apps)
 }
 
-/// The one with the usual name, else the first.
+/// The one with the usual name, else the first. The names are compared byte for byte, so a
+/// name that is stored in decomposed form (`か` and its mark instead of `が`) is not the usual
+/// one. That matters only when two apps have the same identifier.
 fn preferred(mut found: Vec<Installed>, usual_name: &str) -> Option<Installed> {
     let usual = found
         .iter()
@@ -213,6 +201,34 @@ fn executable(app: &Path) -> Option<PathBuf> {
 fn staging_parent<'a>(folder: &'a Path, temp: &'a Path) -> io::Result<&'a Path> {
     let same_volume = fs::metadata(folder)?.dev() == fs::metadata(temp)?.dev();
     Ok(if same_volume { temp } else { folder })
+}
+
+/// Unpacks and checks the package.
+fn unpack(
+    staging: TempDir,
+    app: &ManagedApp,
+    version: &Version,
+    package: &[u8],
+) -> io::Result<Prepared> {
+    unpack_into(staging.path(), package)?;
+
+    let mut apps = apps_in(staging.path())?;
+    let (Some(unpacked), None) = (apps.pop(), apps.pop()) else {
+        return Err(io::Error::other(
+            "the package does not hold exactly one app",
+        ));
+    };
+    let info = info(&unpacked).ok_or_else(|| io::Error::other("`Info.plist` is unreadable"))?;
+    if info.id != app.mac.bundle_id || info.version != *version {
+        let found = format!("the package holds {} {}", info.id, info.version);
+        return Err(io::Error::other(found));
+    }
+    // Everyone who uses this computer can open it, whatever the package says.
+    fs::set_permissions(&unpacked, fs::Permissions::from_mode(0o755))?;
+    Ok(Prepared {
+        app: unpacked,
+        staging,
+    })
 }
 
 /// Unpacks a `.tar.gz`. Refuses it when a path in it leads out of the folder.
@@ -252,13 +268,13 @@ fn quit(exe: &Path, limit: Duration) -> Closing {
     let mut asked = HashSet::new();
     loop {
         let running = pids_of(exe);
-        if running.is_empty() {
+        if running == Ok(Vec::new()) {
             return Closing::Closed;
         }
         if start.elapsed() >= limit {
             return Closing::Refused;
         }
-        for pid in running {
+        for pid in running.unwrap_or_default() {
             // One that cannot be asked yet, because it has just started, is asked again.
             if !asked.contains(&pid) && ask_to_quit(pid) {
                 asked.insert(pid);
@@ -294,6 +310,7 @@ mod tests {
     use flate2::write::GzEncoder;
     use tempfile::tempdir;
 
+    use super::super::processes::next_lists_fail;
     use super::*;
     use crate::catalog::CATALOG;
 
@@ -554,6 +571,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn says_when_nothing_may_be_unpacked() {
+        let computer = Computer::new();
+        let allow = |mode| {
+            let permissions = fs::Permissions::from_mode(mode);
+            fs::set_permissions(&computer.machine.temp, permissions).unwrap();
+        };
+        allow(0o555);
+        let problem = computer.prepare("0.2.0", &own_package("0.2.0")).err();
+        allow(0o755);
+
+        assert_eq!(problem, Some(InstallProblem::NotAllowed));
+        assert_eq!(computer.names(), [""; 0]);
+        assert_eq!(computer.left_over(), [""; 0]);
+    }
+
     fn assert_refused(number: &str, package: &[u8]) {
         let computer = Computer::new();
         let problem = computer.prepare(number, package).err();
@@ -635,6 +668,30 @@ mod tests {
     }
 
     #[test]
+    fn refuses_a_hard_link_to_a_file_outside() {
+        let outside = tempdir().unwrap();
+        let file = outside.path().join("file");
+        fs::write(&file, "outside").unwrap();
+        // From the staging folder, which is in a temporary folder next to `outside`.
+        let relative = Path::new("../..")
+            .join(outside.path().file_name().unwrap())
+            .join("file");
+
+        for target in [&file, &relative] {
+            let mut linked = tar();
+            add_app(&mut linked, USUAL, APP.mac.bundle_id, "0.2.0");
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Link);
+            link.set_size(0);
+            let name = format!("{USUAL}/link");
+            linked.append_link(&mut link, name, target).unwrap();
+
+            assert_refused("0.2.0", &finish(linked));
+        }
+        assert_eq!(fs::metadata(&file).unwrap().nlink(), 1);
+    }
+
+    #[test]
     fn unpacks_where_the_app_can_be_moved_from() {
         let folder = tempdir().unwrap();
         let temp = tempdir().unwrap();
@@ -655,6 +712,22 @@ mod tests {
 
         assert!(!computer.machine.is_running(&installed));
         assert_eq!(computer.machine.close(&installed), Closing::Closed);
+    }
+
+    #[test]
+    fn an_app_is_not_closed_while_the_processes_are_unknown() {
+        let computer = Computer::new();
+        let app = computer.add(USUAL, APP.mac.bundle_id, "0.1.1");
+        let installed = computer.installed().unwrap();
+        let program = app.join("Contents/MacOS/program");
+
+        next_lists_fail(u32::MAX);
+        assert!(computer.machine.is_running(&installed));
+        assert_eq!(quit(&program, Duration::ZERO), Closing::Refused);
+
+        // It is asked again until the time is up.
+        next_lists_fail(10);
+        assert_eq!(quit(&program, QUIT_LIMIT), Closing::Closed);
     }
 
     #[test]
