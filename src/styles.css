@@ -1,0 +1,53 @@
+@import "tailwindcss";
+@import "@fontsource/biz-udpgothic/400.css";
+@import "@fontsource/biz-udpgothic/700.css";
+
+/* 名前だけを決める。値は、下の :root に書く（色の決まりは設計書の「見た目」） */
+@theme inline {
+  --font-sans: "BIZ UDPGothic", sans-serif;
+
+  --color-bg: var(--bg);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-line: var(--line);
+  --color-control: var(--control);
+  --color-go: var(--go);
+  --color-on-go: var(--on-go);
+  --color-shade: var(--shade);
+}
+
+/* `::backdrop` が `:root` の値を受け継がない WebKit があるので、両方に書く */
+:root,
+::backdrop {
+  color-scheme: light dark;
+
+  --bg: #ffffff;
+  --ink: #14302b;
+  --soft: #52706a;
+  --line: #cfdcd8;
+  --control: #7a918b;
+  --go: #00735c;
+  --on-go: #ffffff;
+  /* 確認が出ている間、後ろに重ねる */
+  --shade: rgb(20 48 43 / 0.4);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root,
+  ::backdrop {
+    --bg: #10201d;
+    --ink: #e3efec;
+    --soft: #9bb5af;
+    --line: #34504a;
+    --control: #6c8a83;
+    --go: #4fd1b0;
+    --on-go: #06231c;
+    --shade: rgb(0 0 0 / 0.6);
+  }
+}
+
+@layer base {
+  body {
+    @apply bg-bg font-sans text-[15px] leading-[1.6] text-ink;
+  }
+}

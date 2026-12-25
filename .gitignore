@@ -1,0 +1,11 @@
+node_modules
+dist
+target
+*.tsbuildinfo
+.wrangler
+.env
+.env.local
+.env*.local
+.claude/worktrees/
+.claude/settings.local.json
+.dev.vars

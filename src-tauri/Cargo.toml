@@ -1,0 +1,47 @@
+[package]
+name = "app-launcher"
+version = "0.1.0"
+description = "Install, update and roll back my own apps"
+authors = []
+edition = "2024"
+
+[lib]
+name = "app_launcher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+# Decoding and parsing the public keys in a test.
+base64 = "0.23"
+minisign-verify = "0.3"
+# A mock app for the tests of the updater.
+tauri = { version = "2.13", features = ["test"] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = { version = "1", features = ["serde"] }
+url = "2"
+sysinfo = "0.40"
+tempfile = "3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+# `ring` only: the default features would add a second crypto provider.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
+# Unpacking the update, reading the installed app and asking it to quit.
+[target.'cfg(target_os = "macos")'.dependencies]
+tar = "0.4"
+flate2 = "1"
+plist = "1"
+libc = "0.2"
+objc2-app-kit = "0.3"
+
+# Reading the installed app from the registry and its files.
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

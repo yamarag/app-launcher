@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # On main every commit gets its own group, so no run is canceled or replaced.
+  # On other branches a newer push cancels the older run.
+  # A run started by hand has its own group too, so it and a push do not cancel each other.
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    uses: yamarag/shared-workflows/.github/workflows/web.yml@v1.1.1
+  secrets:
+    uses: yamarag/shared-workflows/.github/workflows/secrets.yml@v1.1.1
+  rust:
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    uses: yamarag/shared-workflows/.github/workflows/rust.yml@v1.1.1
+    with:
+      runs-on: ${{ matrix.os }}
+  # Only when started by hand: builds the Windows installer and keeps it for 30 days.
+  windows-installer:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2025.12.13
+          experimental: true
+          # Same as in shared-workflows: Rust has no lockfile URLs, so `--locked` would fail.
+          install: false
+      - run: mise install
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+      - run: bun install --frozen-lockfile
+      - run: bun run tauri build --bundles nsis
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30
+      # After the upload, so that it never holds these: the same app under another name and
+      # with two versions, to update it and to go back in `tests/real_install.rs`.
+      - name: Build two versions of a test app
+        run: |
+          mkdir "$RUNNER_TEMP/test-installers"
+          for version in 0.0.1 0.0.2; do
+            bun run tauri build --bundles nsis --config "{
+              \"productName\": \"AppLauncherTest\",
+              \"identifier\": \"io.github.yamarag.app-launcher.test\",
+              \"version\": \"$version\"
+            }"
+            mv "src-tauri/target/release/bundle/nsis/AppLauncherTest_${version}_x64-setup.exe" \
+              "$RUNNER_TEMP/test-installers/"
+          done
+      - name: Update the test app and go back
+        run: |
+          TEST_INSTALLERS="$RUNNER_TEMP/test-installers" \
+            cargo test --manifest-path src-tauri/Cargo.toml --test real_install
+  # 次のジョブは、その技術を足したら有効にする。足すときに満たすことは、
+  # shared-workflows の README の「呼ぶ側の約束」を見る。Dependabot はコメントの行を上げないので、
+  # 有効にするときは上のジョブと同じバージョンにそろえる。
+  #
+  # 中継役（relay/。Bun のワークスペースに typecheck・test）を足したら
+  # worker:
+  #   uses: yamarag/shared-workflows/.github/workflows/worker.yml@v1.1.1
+  #
+  # Supabase を足したら（mise.toml に Supabase CLI、package.json に test:integration。
+  # ポートは 54320〜54329 のまま）
+  # supabase:
+  #   uses: yamarag/shared-workflows/.github/workflows/supabase.yml@v1.1.1

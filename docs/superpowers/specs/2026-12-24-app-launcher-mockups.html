@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ランチャーの見た目の案（2026-12-24）</title>
+    <!-- 設計書 2026-11-30-app-launcher-design.md の「見た目」で見比べる案。書体はこの見本だけネットワークから読む -->
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Dela+Gothic+One&family=M+PLUS+2:wght@500;800&family=Zen+Kaku+Gothic+New:wght@500;700&display=swap"
+    />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 28px 32px 48px;
+        font:
+          500 15px/1.6 "Zen Kaku Gothic New",
+          sans-serif;
+        color: #20242a;
+        background: #fff;
+      }
+      body.dark {
+        color: #e8eaed;
+        background: #000;
+      }
+      h1 {
+        margin: 0 0 14px;
+        font-size: 22px;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 28px;
+        margin-bottom: 30px;
+      }
+      fieldset {
+        display: flex;
+        gap: 4px 14px;
+        margin: 0;
+        padding: 0;
+        border: 0;
+      }
+      legend {
+        float: left;
+        margin-right: 12px;
+        font-weight: 700;
+      }
+      .plans {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 44px 40px;
+        align-items: flex-start;
+      }
+      .plan > h2 {
+        margin: 0;
+        font-size: 18px;
+      }
+      .plan > p {
+        max-width: 36em;
+        margin: 4px 0 14px;
+        font-size: 14px;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        border: 0;
+        background: none;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:focus-visible {
+        outline: 3px solid currentColor;
+        outline-offset: 2px;
+      }
+      .window {
+        overflow: hidden;
+        border-radius: 11px;
+        outline: 1px solid #0003;
+        box-shadow: 0 14px 40px #0003;
+      }
+      .dark .window {
+        outline-color: #fff3;
+      }
+      .bar {
+        display: flex;
+        gap: 8px;
+        padding: 11px 13px;
+      }
+      .bar i {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #8886;
+      }
+      .foot {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        font-size: 13px;
+      }
+      .foot span:first-child {
+        flex: 1;
+      }
+      .num {
+        font-variant-numeric: tabular-nums;
+      }
+      svg {
+        display: block;
+      }
+
+      /* A. 工具箱 */
+      .a .window {
+        --foam: #bcc5cf;
+        --edge: #a3adb8;
+        --tile: #f6f8fa;
+        --ink: #181d23;
+        --under: #ffc21a;
+        width: 620px;
+        font-family: "M PLUS 2", sans-serif;
+        color: var(--ink);
+        background: var(--foam);
+      }
+      .dark .a .window {
+        --foam: #3a424c;
+        --edge: #2a3038;
+        --tile: #59636f;
+        --ink: #f4f6f8;
+      }
+      .a .tray {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 26px 20px;
+        min-height: 332px;
+        padding: 20px 28px 16px;
+      }
+      .a .tool {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+      }
+      .a .well {
+        position: relative;
+        width: 148px;
+        height: 148px;
+        border-radius: 34px;
+        background: var(--under);
+        box-shadow: inset 0 7px 0 #0003;
+      }
+      .a .tile {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        border-radius: 34px;
+        background: var(--tile);
+        box-shadow: 0 0 0 3px var(--edge);
+        transition: transform 0.25s;
+      }
+      .a .update .tile,
+      .a .failed .tile {
+        transform: translateY(-34px);
+      }
+      .a .update .well,
+      .a .failed .well,
+      .a .working .well {
+        margin-top: 34px;
+      }
+      .a .latest .well,
+      .a .missing .well {
+        margin-top: 34px;
+      }
+      .a .working .tile {
+        transform: translateY(calc(-34px * (1 - var(--p))));
+      }
+      .a .tag {
+        position: absolute;
+        inset: auto 0 5px;
+        font-weight: 800;
+        font-size: 16px;
+        color: #181d23;
+      }
+      .a .missing .tag {
+        inset: 0;
+        display: grid;
+        place-items: center;
+        font-size: 24px;
+      }
+      .a h3 {
+        margin: 14px 0 0;
+        font-size: 15px;
+        font-weight: 800;
+      }
+      .a .note {
+        min-height: 40px;
+        margin: 0 0 6px;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .a .do {
+        padding: 6px 18px;
+        border-radius: 9px;
+        font-weight: 800;
+        color: var(--foam);
+        background: var(--ink);
+      }
+      .a .do.quiet {
+        color: var(--ink);
+        background: none;
+        box-shadow: inset 0 0 0 2px var(--edge);
+      }
+      .a .foot {
+        padding: 11px 28px;
+        background: var(--edge);
+      }
+
+      /* B. 版のものさし */
+      .b .window {
+        --bg: #fff;
+        --ink: #14302b;
+        --soft: #52706a;
+        --line: #cfdcd8;
+        --go: #00735c;
+        --on: #fff;
+        width: 620px;
+        font-family: "BIZ UDPGothic", sans-serif;
+        color: var(--ink);
+        background: var(--bg);
+      }
+      .dark .b .window {
+        --bg: #10201d;
+        --ink: #e3efec;
+        --soft: #9bb5af;
+        --line: #34504a;
+        --go: #4fd1b0;
+        --on: #06231c;
+      }
+      .b .rows {
+        min-height: 332px;
+        padding: 0 26px;
+      }
+      .b .row {
+        display: grid;
+        grid-template-columns: 44px 1fr 108px;
+        gap: 2px 16px;
+        align-items: center;
+        padding: 18px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .b .row:last-child {
+        border: 0;
+      }
+      .b .icon {
+        grid-row: span 2;
+        align-self: start;
+      }
+      .b .missing .icon {
+        opacity: 0.35;
+      }
+      .b h3 {
+        margin: 0;
+        font-size: 16px;
+      }
+      .b .note {
+        grid-column: 2;
+        margin: 0;
+        min-height: 21px;
+        font-size: 13px;
+        color: var(--soft);
+      }
+      .b .do {
+        grid-column: 3;
+        grid-row: 1 / span 2;
+        padding: 8px 0;
+        border-radius: 6px;
+        font-weight: 700;
+        color: var(--on);
+        background: var(--go);
+      }
+      .b .do.quiet {
+        color: var(--go);
+        background: none;
+      }
+      .b .scale {
+        position: relative;
+        grid-column: 2;
+        height: 30px;
+        margin: 8px 24px 0 0;
+        font-size: 13px;
+      }
+      .b .scale::before {
+        content: "";
+        position: absolute;
+        inset: 6px 0 auto;
+        height: 2px;
+        background: var(--line);
+      }
+      .b .scale::after {
+        content: "";
+        position: absolute;
+        top: 5px;
+        left: 0;
+        width: var(--at);
+        height: 4px;
+        background: var(--go);
+      }
+      .b .scale b {
+        position: absolute;
+        top: 14px;
+        left: var(--at);
+        font-weight: 700;
+      }
+      .b .scale em {
+        position: absolute;
+        top: 14px;
+        right: 0;
+        font-style: normal;
+        color: var(--go);
+        font-weight: 700;
+      }
+      .b .foot {
+        padding: 12px 26px;
+        color: var(--soft);
+        border-top: 1px solid var(--line);
+      }
+
+      /* B2・B3 */
+      .b.slim .row {
+        grid-template-columns: 40px 1fr auto 108px;
+        padding: 12px 0;
+      }
+      .b.slim .icon {
+        align-self: center;
+      }
+      .b.slim .do {
+        grid-column: 4;
+      }
+      .b.slim .rows {
+        min-height: 0;
+      }
+      .b.slim select {
+        grid-column: 3;
+        grid-row: 1 / span 2;
+        padding: 6px 8px;
+        font: inherit;
+        font-size: 14px;
+        color: var(--ink);
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+      }
+
+      .b.pick .window {
+        --control: #7a918b;
+        width: 700px;
+      }
+      .dark .b.pick .window {
+        --control: #6c8a83;
+      }
+      .b.pick .row {
+        grid-template-columns: 40px 1fr 118px 112px 52px;
+      }
+      .b.pick select {
+        border-color: var(--control);
+      }
+      .b.pick .open {
+        grid-column: 5;
+        grid-row: 1 / span 2;
+        padding: 8px 0;
+        font-weight: 700;
+        color: var(--go);
+      }
+
+      /* C. 色の帯 */
+      .c .window {
+        --base: #fff;
+        --ink: #101014;
+        width: 420px;
+        color: var(--ink);
+        background: var(--base);
+      }
+      .dark .c .window {
+        --base: #101014;
+        --ink: #fff;
+      }
+      .c .bands {
+        display: flex;
+        flex-direction: column;
+        height: 392px;
+      }
+      .c .band {
+        position: relative;
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-content: end;
+        align-items: end;
+        gap: 0 12px;
+        padding: 14px 20px 15px;
+        overflow: hidden;
+        color: #101014;
+        background: linear-gradient(to right, var(--color) var(--fill), var(--pale) 0);
+      }
+      .c .missing {
+        color: var(--ink);
+        background: var(--base);
+        box-shadow: inset 0 0 0 5px var(--color);
+      }
+      .c h3 {
+        grid-column: 1 / -1;
+        margin: 0;
+        font:
+          400 27px/1.25 "Dela Gothic One",
+          sans-serif;
+      }
+      .c .note {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 700;
+      }
+      .c .do {
+        padding: 7px 16px;
+        border-radius: 99px;
+        font-weight: 700;
+        color: #fff;
+        background: #101014;
+      }
+      .c .missing .do {
+        color: var(--base);
+        background: var(--ink);
+      }
+      .c .do.quiet {
+        color: #101014;
+        background: none;
+        box-shadow: inset 0 0 0 2px #101014;
+      }
+      .c .foot {
+        padding: 12px 20px;
+      }
+      /* 窓の大きさはアプリの数に合わせる */
+      .n1 .a .window {
+        width: 340px;
+      }
+      .n1 .a .tray {
+        grid-template-columns: 1fr;
+      }
+      .n1 .b .rows {
+        min-height: 0;
+      }
+      .n1 .c .bands {
+        height: 168px;
+      }
+      .n1 .foot span:nth-child(2) {
+        display: none;
+      }
+      /* 8本：A は1段4つに小さくし、B は行を詰める */
+      .n8 .a .window {
+        width: 660px;
+      }
+      .n8 .a .tray {
+        grid-template-columns: repeat(4, 1fr);
+        gap: 14px 12px;
+        padding: 6px 22px 16px;
+      }
+      .n8 .a .well {
+        width: 104px;
+        height: 104px;
+        border-radius: 24px;
+      }
+      .n8 .a .tile {
+        border-radius: 24px;
+      }
+      .n8 .a .tile svg {
+        width: 58px;
+        height: 58px;
+      }
+      .n8 .a .tag {
+        font-size: 13px;
+      }
+      .n8 .a .missing .tag {
+        font-size: 19px;
+      }
+      .n8 .a h3 {
+        font-size: 14px;
+      }
+      .n8 .b:not(.slim) .row {
+        padding: 10px 0 6px;
+      }
+      .n8 .b .icon svg {
+        width: 34px;
+        height: 34px;
+      }
+      .n8 .b .scale {
+        margin-top: 4px;
+        height: 28px;
+      }
+      .n8 .c .bands {
+        height: 680px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>ランチャーの見た目の案</h1>
+    <form class="controls">
+      <fieldset>
+        <legend>明るさ</legend>
+        <label><input type="radio" name="theme" value="light" checked /> ライト</label>
+        <label><input type="radio" name="theme" value="dark" /> ダーク</label>
+      </fieldset>
+      <fieldset>
+        <legend>アプリの数</legend>
+        <label><input type="radio" name="count" value="1" /> 1本（最初の版）</label>
+        <label><input type="radio" name="count" value="3" checked /> 3本</label>
+        <label><input type="radio" name="count" value="8" /> 8本（2本目からは例）</label>
+      </fieldset>
+      <fieldset>
+        <legend>1本目の状態</legend>
+        <label><input type="radio" name="state" value="update" checked /> 新しい版がある</label>
+        <label><input type="radio" name="state" value="working" /> 更新中</label>
+        <label><input type="radio" name="state" value="failed" /> 失敗</label>
+        <label><input type="radio" name="state" value="latest" /> 最新</label>
+        <label><input type="radio" name="state" value="missing" /> 入っていない</label>
+      </fieldset>
+    </form>
+
+    <div class="plans">
+      <section class="plan a">
+        <h2>A. 工具箱</h2>
+        <p>
+          工具の形にくり抜いた台に、アプリが収まっている。下地の黄色が見えているところだけ、することがある（空なら入れる、ずれていれば更新）。
+        </p>
+        <div class="window">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="tray"></div>
+          <div class="foot"></div>
+        </div>
+      </section>
+      <section class="plan b">
+        <h2>B. 版のものさし</h2>
+        <p>
+          静かな一覧。今の版が、最新の版までどこにいるかを線で見せる。OS の設定画面のように、いちばん落ち着いている。
+        </p>
+        <div class="window">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="rows"></div>
+          <div class="foot"></div>
+        </div>
+      </section>
+      <section class="plan b slim">
+        <h2>B2. ものさしなし</h2>
+        <p>B から線を外し、版は文で書く。1行が低くなり、増えても1画面に収まりやすい。</p>
+        <div class="window">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="rows"></div>
+          <div class="foot"></div>
+        </div>
+      </section>
+      <section class="plan b slim pick">
+        <h2>B3. 版を選べる（選んだ案）</h2>
+        <p>B2 に、版を選ぶ欄と、いつも押せる「開く」を足す。ふだんは最新の版。前の版を選ぶと、ボタンが「この版に戻す」に変わる。</p>
+        <div class="window">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="rows"></div>
+          <div class="foot"></div>
+        </div>
+      </section>
+      <section class="plan c">
+        <h2>C. 色の帯</h2>
+        <p>
+          アプリごとの色で窓を分け合う。塗られていれば入っている、枠だけなら入っていない。更新中は塗りが右へ進む。
+        </p>
+        <div class="window">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="bands"></div>
+          <div class="foot"></div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      const icons = {
+        display: (s) =>
+          `<svg width="${s}" height="${s}" viewBox="0 0 48 48"><rect x="3" y="7" width="42" height="28" rx="5" fill="#2f5bea"/><path d="M12 21h20m-7-7 7 7-7 7" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 42h18" stroke="#2f5bea" stroke-width="5" stroke-linecap="round"/></svg>`,
+        game: (s) =>
+          `<svg width="${s}" height="${s}" viewBox="0 0 48 48"><rect x="8" y="4" width="32" height="40" rx="4" fill="#d64570"/><rect x="14" y="10" width="20" height="18" rx="2" fill="#fff"/><path d="M16 36h16" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>`,
+        memo: (s) =>
+          `<svg width="${s}" height="${s}" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="#6a4fc4"/><path d="M15 19h18M15 27h12" stroke="#fff" stroke-width="4" stroke-linecap="round"/></svg>`,
+      };
+      const all = [
+        { name: "ディスプレイ切り替え", older: ["0.1.1", "0.1.0"], icon: "display", now: "0.1.1", latest: "0.2.0", color: "#7da2ff", pale: "#c9d8ff" },
+        { name: "ゲーム管理", icon: "game", state: "missing", latest: "0.1.0", color: "#ff8fb0", pale: "#ffd3df" },
+        { name: "例のアプリ", icon: "memo", state: "latest", now: "1.2.0", latest: "1.2.0", color: "#b9a4ff", pale: "#e2d9ff" },
+        { name: "写真の整理", icon: "game", state: "latest", now: "0.4.1", latest: "0.4.1", color: "#ffb870", pale: "#ffe2c4" },
+        { name: "クリップボードの履歴", icon: "memo", state: "update", now: "2.0.3", latest: "2.1.0", color: "#7fd6b0", pale: "#cdf0e0" },
+        { name: "家計の記録", icon: "display", state: "latest", now: "1.0.0", latest: "1.0.0", color: "#8fd0f0", pale: "#d3edf9" },
+        { name: "作業時間", icon: "memo", state: "missing", latest: "0.2.0", color: "#e8a0e0", pale: "#f7d9f3" },
+        { name: "音量の切り替え", icon: "game", state: "latest", now: "0.9.0", latest: "0.9.0", color: "#d8cf6a", pale: "#f1edc0" },
+      ];
+      const texts = {
+        update: (a) => [`${a.now} が入っています`, "更新する"],
+        working: () => ["取得しています 62%", ""],
+        failed: () => ["閉じられませんでした。アプリを終了してから、もう一度", "もう一度"],
+        latest: (a) => [`${a.latest} 最新です`, "開く"],
+        missing: () => ["入っていません", "入れる"],
+      };
+      const action = (state, label) =>
+        label ? `<button class="do ${state === "latest" ? "quiet" : ""}">${label}</button>` : `<span class="do" style="visibility:hidden">更新する</span>`;
+      const foot = `<span class="num">AppLauncher 0.1.0 最新です</span><span class="num">15:20 に確かめました</span><button>今すぐ確かめる</button>`;
+
+      function draw() {
+        const { theme, count, state } = Object.fromEntries(new FormData(document.forms[0]));
+        document.body.className = `${theme} n${count}`;
+        const apps = all.slice(0, count).map((a, i) => (i ? a : { ...a, state }));
+        const html = { a: "", b: "", b2: "", b3: "", c: "" };
+        for (const a of apps) {
+          const s = a.state;
+          const [note, label] = texts[s](a);
+          const button = action(s, label);
+          const tag = s === "missing" || s === "latest" ? a.latest : `新しい版 ${a.latest}`;
+          html.a += `<div class="tool ${s}" style="--p:.62"><div class="well">${s === "latest" || s === "working" ? "" : `<div class="tag num">${tag}</div>`}${s === "missing" ? "" : `<div class="tile">${icons[a.icon](84)}</div>`}</div><h3>${a.name}</h3><p class="note num">${note}</p>${button}</div>`;
+          const at = { missing: "0%", latest: "100%", working: "62%" }[s] ?? "42%";
+          const scale = `<div class="scale num" style="--at:${at}">${s === "update" || s === "failed" ? `<b>${a.now}</b>` : ""}<em>${a.latest}</em></div>`;
+          html.b += `<div class="row ${s}"><div class="icon">${icons[a.icon](44)}</div><h3>${a.name}</h3><p class="note num">${note}</p>${button}${scale}</div>`;
+          const text = { update: `${a.now} が入っています。新しい版は ${a.latest}`, missing: `入っていません。最新は ${a.latest}` }[s] ?? note;
+          const slim = (extra, button) => `<div class="row ${s}" data-now="${a.now ?? ""}" data-latest="${a.latest}" data-label="${label}"><div class="icon">${icons[a.icon](34)}</div><h3>${a.name}</h3><p class="note num">${text}</p>${extra}${button}</div>`;
+          html.b2 += slim("", button);
+          const act = s === "latest" ? "" : label;
+          html.b3 += slim(`<select class="num" aria-label="${a.name}の版" ${s === "working" ? "disabled" : ""}><option value="${a.latest}">${a.latest}（最新）</option>${(a.older ?? []).map((v) => `<option>${v}</option>`).join("")}</select>`, `<button class="do" ${act ? "" : 'style="visibility:hidden"'}>${act || "更新する"}</button>${a.now ? `<button class="open" ${s === "working" ? "disabled style=opacity:.4" : ""}>開く</button>` : ""}`);
+          const fill = { latest: "100%", working: "62%" }[s] ?? "0%";
+          const band = s === "update" || s === "failed" ? `${note}${s === "update" ? `。新しい版は ${a.latest}` : ""}` : s === "missing" ? `${note}。最新は ${a.latest}` : note;
+          html.c += `<div class="band ${s}" style="--color:${a.color};--pale:${a.pale};--fill:${fill}"><h3>${a.name}</h3><p class="note num">${band}</p>${button}</div>`;
+        }
+        document.querySelector(".tray").innerHTML = html.a;
+        document.querySelectorAll(".rows").forEach((el, i) => (el.innerHTML = [html.b, html.b2, html.b3][i]));
+        document.querySelector(".bands").innerHTML = html.c;
+        for (const f of document.querySelectorAll(".foot")) f.innerHTML = foot;
+      }
+      document.forms[0].addEventListener("change", draw);
+      document.addEventListener("change", (e) => {
+        if (!e.target.matches("select")) return;
+        const row = e.target.closest(".row");
+        const button = row.querySelector(".do");
+        const { now, latest, label } = row.dataset;
+        const version = e.target.value;
+        button.textContent = version === latest ? label : now ? "この版に戻す" : "入れる";
+        button.style.visibility = version === now ? "hidden" : "";
+      });
+      document.addEventListener("click", (e) => e.target.closest("button") && e.preventDefault());
+      draw();
+    </script>
+  </body>
+</html>

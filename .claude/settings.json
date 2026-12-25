@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mise -C \"$CLAUDE_PROJECT_DIR\" exec -- bun \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.ts\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mise -C \"$CLAUDE_PROJECT_DIR\" exec -- bun \"$CLAUDE_PROJECT_DIR/.claude/hooks/format.ts\""
+          }
+        ]
+      }
+    ]
+  }
+}
