@@ -20,7 +20,7 @@ use crate::avoided::Avoided;
 use crate::catalog::{CATALOG, ManagedApp};
 use crate::installer::{self, Installed, Machine, Outcome};
 use crate::machine::ThisMachine;
-use crate::releases::{self, FetchProblem};
+use crate::releases::{self, FetchProblem, Versions};
 use crate::status::Latest;
 
 pub mod book;
@@ -37,7 +37,7 @@ const EXIT_LIMIT: Duration = Duration::from_secs(60);
 pub trait Source: Send + Sync {
     fn latest(&self, app: &ManagedApp) -> Result<Latest, FetchProblem>;
 
-    fn versions(&self, app: &ManagedApp) -> Result<Vec<Version>, FetchProblem>;
+    fn versions(&self, app: &ManagedApp) -> Result<Versions, FetchProblem>;
 
     /// `progress` gets the bytes received so far and the size of the file, if it is known.
     fn download(
@@ -61,7 +61,7 @@ impl Source for GitHub {
         block_on(releases::latest(&self.app, app))
     }
 
-    fn versions(&self, app: &ManagedApp) -> Result<Vec<Version>, FetchProblem> {
+    fn versions(&self, app: &ManagedApp) -> Result<Versions, FetchProblem> {
         let known = lock(&self.known).entry(app.id).or_default().clone();
         block_on(releases::versions(&self.app, app, &known))
     }
@@ -440,8 +440,11 @@ mod tests {
             Ok(Latest::Known(version("0.2.0")))
         }
 
-        fn versions(&self, _: &ManagedApp) -> Result<Vec<Version>, FetchProblem> {
-            Ok(["0.2.0", "0.1.1", "0.1.0"].map(version).into())
+        fn versions(&self, _: &ManagedApp) -> Result<Versions, FetchProblem> {
+            Ok(Versions {
+                found: ["0.2.0", "0.1.1", "0.1.0"].map(version).into(),
+                complete: true,
+            })
         }
 
         fn download(

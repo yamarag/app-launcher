@@ -46,6 +46,15 @@ pub enum FetchProblem {
     BadSignature,
 }
 
+/// The versions that can be picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Versions {
+    /// Newest first.
+    pub found: Vec<Version>,
+    /// `false` when the information of some version did not arrive.
+    pub complete: bool,
+}
+
 /// The part of a release in the GitHub API that is read here.
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
@@ -75,7 +84,7 @@ pub async fn versions<R: Runtime>(
     app: &AppHandle<R>,
     managed: &ManagedApp,
     known: &Mutex<BTreeMap<Version, bool>>,
-) -> Result<Vec<Version>, FetchProblem> {
+) -> Result<Versions, FetchProblem> {
     versions_from(
         app,
         managed.pubkey,
@@ -123,14 +132,16 @@ async fn versions_from<R: Runtime>(
     list_url: Url,
     version_url: impl Fn(&Version) -> Url,
     known: &Mutex<BTreeMap<Version, bool>>,
-) -> Result<Vec<Version>, FetchProblem> {
+) -> Result<Versions, FetchProblem> {
     let releases = release_list(list_url)
         .await
         .map_err(|_| FetchProblem::Unreachable)?;
     // The lock is never held across an `await`, and the map is whole even after a panic.
     let answers = || known.lock().unwrap_or_else(PoisonError::into_inner);
     let mut offered = Vec::new();
-    // One after another, so that a network failure stops the requests at once.
+    let mut complete = true;
+    let mut network_failures = 0;
+    // One after another, so that a broken network stops the requests.
     for version in release_versions(&releases) {
         let remembered = answers().get(&version).copied();
         let has_file = match remembered {
@@ -141,13 +152,22 @@ async fn versions_from<R: Runtime>(
                 Ok(_) => continue,
                 // It cannot be read. That may be put right later too.
                 Err(Error::Serialization(_) | Error::Semver(_)) => continue,
-                // The release has the information, so `ReleaseNotFound`, which the plugin
-                // gives for every status that is not a success (429 and 5xx too), is a
-                // failure of the whole list. An incomplete list would replace a good one.
-                Err(error) => match fetch_problem(&error) {
-                    FetchProblem::Unsupported => false,
-                    problem => return Err(problem),
-                },
+                Err(error) if fetch_problem(&error) == FetchProblem::Unsupported => false,
+                Err(error) => {
+                    eprintln!("cannot read the information of {version}: {error}");
+                    complete = false;
+                    // The release has the information, so `ReleaseNotFound`, which the plugin
+                    // gives for every status that is not a success (429 and 5xx too), says
+                    // only that this one does not arrive now. Anything else may be the
+                    // network. Each such failure can take as long as `CHECK_TIMEOUT`.
+                    if !matches!(error, Error::ReleaseNotFound) {
+                        network_failures += 1;
+                        if network_failures == 2 {
+                            break;
+                        }
+                    }
+                    continue;
+                }
             },
         };
         answers().insert(version.clone(), has_file);
@@ -155,7 +175,10 @@ async fn versions_from<R: Runtime>(
             offered.push(version);
         }
     }
-    Ok(offered)
+    Ok(Versions {
+        found: offered,
+        complete,
+    })
 }
 
 async fn download_from<R: Runtime>(
@@ -424,7 +447,7 @@ mod tests {
     fn list(
         server: &Server,
         known: &Mutex<BTreeMap<Version, bool>>,
-    ) -> Result<Vec<Version>, FetchProblem> {
+    ) -> Result<Versions, FetchProblem> {
         let app = app();
         block_on(versions_from(
             app.handle(),
@@ -433,6 +456,22 @@ mod tests {
             |version| server.url(&format!("/{version}.json")),
             known,
         ))
+    }
+
+    /// The answer when the information of every version arrived.
+    fn all(numbers: &[&str]) -> Result<Versions, FetchProblem> {
+        Ok(Versions {
+            found: numbers.iter().copied().map(version).collect(),
+            complete: true,
+        })
+    }
+
+    /// The answer when the information of some version did not arrive.
+    fn some(numbers: &[&str]) -> Result<Versions, FetchProblem> {
+        all(numbers).map(|versions| Versions {
+            complete: false,
+            ..versions
+        })
     }
 
     fn release(tag: &str, draft: bool, prerelease: bool) -> GithubRelease {
@@ -713,7 +752,7 @@ mod tests {
         server.serve("/0.0.2.json", other.0, other.1);
         let known = Mutex::default();
 
-        assert_eq!(list(&server, &known), Ok(vec![version("0.2.0")]));
+        assert_eq!(list(&server, &known), all(&["0.2.0"]));
         assert_eq!(
             *known.lock().unwrap(),
             BTreeMap::from([(version("0.2.0"), true), (version("0.3.0"), false)])
@@ -730,7 +769,7 @@ mod tests {
         );
 
         server.requests.lock().unwrap().clear();
-        assert_eq!(list(&server, &known), Ok(vec![version("0.2.0")]));
+        assert_eq!(list(&server, &known), all(&["0.2.0"]));
         // What is certain is not asked again.
         assert_eq!(server.paths(), ["/releases", "/0.1.0.json", "/0.0.2.json"]);
     }
@@ -746,13 +785,13 @@ mod tests {
         server.serve("/releases", 200, release_list_with(&releases));
         server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
 
-        assert_eq!(list(&server, &Mutex::default()), Ok(vec![version("0.2.0")]));
+        assert_eq!(list(&server, &Mutex::default()), all(&["0.2.0"]));
         // The others are not asked for.
         assert_eq!(server.paths(), ["/releases", "/0.2.0.json"]);
     }
 
     #[test]
-    fn update_information_that_does_not_arrive_fails_the_whole_list() {
+    fn a_version_whose_information_does_not_arrive_is_only_missing() {
         // The list says that it is there, so even 404 is not an answer.
         for status in [429, 503, 404] {
             let server = Server::start();
@@ -763,34 +802,36 @@ mod tests {
             server.publish("0.1.0", OLD_FILE, OLD_SIGNATURE);
             let known = Mutex::default();
 
-            assert_eq!(
-                list(&server, &known),
-                Err(FetchProblem::Unreachable),
-                "{status}"
-            );
+            assert_eq!(list(&server, &known), some(&["0.3.0", "0.1.0"]), "{status}");
 
             // The next time only what is missing is asked for.
             server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
             server.requests.lock().unwrap().clear();
-            let all = ["0.3.0", "0.2.0", "0.1.0"].map(version);
-            assert_eq!(list(&server, &known), Ok(all.into()), "{status}");
-            assert_eq!(server.paths(), ["/releases", "/0.2.0.json", "/0.1.0.json"]);
+            assert_eq!(
+                list(&server, &known),
+                all(&["0.3.0", "0.2.0", "0.1.0"]),
+                "{status}"
+            );
+            assert_eq!(server.paths(), ["/releases", "/0.2.0.json"]);
         }
     }
 
     #[test]
-    fn the_list_stops_when_the_network_fails() {
+    fn the_list_stops_when_the_network_fails_twice() {
         let server = Server::start();
-        let tags = ["v0.3.0", "v0.2.0", "v0.1.0"];
+        let tags = ["v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", "v0.1.0"];
         server.serve("/releases", 200, release_list(&tags));
-        server.publish("0.3.0", NEW_FILE, NEW_SIGNATURE);
+        for number in ["0.5.0", "0.3.0", "0.1.0"] {
+            server.publish(number, NEW_FILE, NEW_SIGNATURE);
+        }
+        server.serve("/0.4.0.json", 0, "");
         server.serve("/0.2.0.json", 0, "");
         let known = Mutex::default();
 
-        assert_eq!(list(&server, &known), Err(FetchProblem::Unreachable));
+        assert_eq!(list(&server, &known), some(&["0.5.0", "0.3.0"]));
         assert_eq!(
             *known.lock().unwrap(),
-            BTreeMap::from([(version("0.3.0"), true)])
+            BTreeMap::from([(version("0.5.0"), true), (version("0.3.0"), true)])
         );
         assert!(!server.paths().contains(&"/0.1.0.json".to_string()));
     }

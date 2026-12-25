@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::avoided::Avoided;
 use crate::catalog::ManagedApp;
 use crate::installer::{InstallProblem, Outcome};
-use crate::releases::FetchProblem;
+use crate::releases::{FetchProblem, Versions};
 use crate::status::{Latest, Situation, situation};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -109,9 +109,12 @@ pub struct Book {
 struct App {
     managed: &'static ManagedApp,
     installed: Option<Version>,
-    latest: Latest,
-    /// The last list that could be read.
-    list: Option<Vec<Version>>,
+    /// The latest release, which may have no file for this PC.
+    release: Latest,
+    /// The last complete list, and what was read since then.
+    list: BTreeSet<Version>,
+    /// Whether the list was ever complete.
+    list_complete: bool,
     list_failed: bool,
     avoided: Option<Version>,
     /// With the install that failed, if it was one.
@@ -146,8 +149,9 @@ impl Book {
         let apps = catalog.iter().map(|managed| App {
             managed,
             installed: None,
-            latest: Latest::Unknown,
-            list: None,
+            release: Latest::Unknown,
+            list: BTreeSet::new(),
+            list_complete: false,
             list_failed: false,
             avoided: avoided.get(managed.id).cloned(),
             problem: None,
@@ -175,19 +179,23 @@ impl Book {
     }
 
     fn app_state(&self, app: &App) -> AppState {
+        let latest = app.latest();
         AppState {
             id: app.managed.id.into(),
             name: app.managed.name.into(),
             installed: app.installed.as_ref().map(Version::to_string),
-            latest: app.latest_version().map(Version::to_string),
+            latest: match &latest {
+                Latest::Known(version) => Some(version.to_string()),
+                Latest::Unknown | Latest::Unsupported => None,
+            },
             versions: app
                 .offered()
                 .into_iter()
                 .rev()
                 .map(Version::to_string)
                 .collect(),
-            versions_failed: app.list_failed && app.list.is_none(),
-            situation: situation(app.installed.as_ref(), &app.latest, app.avoided.as_ref()),
+            versions_failed: app.list_failed && !app.list_complete,
+            situation: situation(app.installed.as_ref(), &latest, app.avoided.as_ref()),
             job: self.job(app.managed.id),
             problem: app.problem.as_ref().map(|(problem, _)| *problem),
             tried: app
@@ -246,7 +254,7 @@ impl Book {
         let Some(app) = self.apps.iter_mut().find(|app| app.managed.id == id) else {
             return;
         };
-        app.latest = latest;
+        app.release = latest;
         if matches!(app.problem, Some((Problem::CheckFailed, _))) {
             app.problem = None;
         }
@@ -255,12 +263,19 @@ impl Book {
         }
     }
 
-    /// Only for an answer, like `latest_found`.
-    pub fn versions_found(&mut self, id: &str, versions: Vec<Version>) {
+    /// Only for an answer, like `latest_found`. An incomplete one does not replace what is
+    /// known, and counts as a failure.
+    pub fn versions_found(&mut self, id: &str, versions: Versions) {
         let Some(app) = self.apps.iter_mut().find(|app| app.managed.id == id) else {
             return;
         };
-        app.list = Some(versions);
+        if versions.complete {
+            app.list = versions.found.into_iter().collect();
+            app.list_complete = true;
+        } else {
+            app.list.extend(versions.found);
+            return;
+        }
         if let Some(check) = &mut self.check {
             check.lists.insert(app.managed.id);
         }
@@ -298,7 +313,7 @@ impl Book {
         self.install = Some(Install {
             id: app.managed.id,
             version: version.clone(),
-            latest: app.latest.clone(),
+            latest: app.latest(),
             job: Job::Downloading { percent: None },
         });
         true
@@ -413,19 +428,25 @@ impl App {
         }
     }
 
-    fn latest_version(&self) -> Option<&Version> {
-        match &self.latest {
-            Latest::Known(version) => Some(version),
-            Latest::Unknown | Latest::Unsupported => None,
+    /// For this PC. When the latest release has no file for it, that is the newest version
+    /// that has one.
+    fn latest(&self) -> Latest {
+        match (&self.release, self.list.last()) {
+            (Latest::Unsupported, Some(version)) => Latest::Known(version.clone()),
+            // An older version may have one.
+            (Latest::Unsupported, None) if !self.list_complete => Latest::Unknown,
+            (release, _) => release.clone(),
         }
     }
 
     /// The versions that can be picked, oldest first.
     fn offered(&self) -> BTreeSet<&Version> {
-        let list = self.list.iter().flatten();
-        list.chain(self.latest_version())
-            .chain(&self.installed)
-            .collect()
+        let release = match &self.release {
+            Latest::Known(version) => Some(version),
+            Latest::Unknown | Latest::Unsupported => None,
+        };
+        let list = self.list.iter();
+        list.chain(release).chain(&self.installed).collect()
     }
 }
 
@@ -481,6 +502,24 @@ mod tests {
         Book::new(&CATALOG, "0.1.0".into(), &nothing)
     }
 
+    fn versions(numbers: &[&str], complete: bool) -> Versions {
+        Versions {
+            found: numbers.iter().copied().map(version).collect(),
+            complete,
+        }
+    }
+
+    /// A check that gets these answers for app "one".
+    fn check_one(book: &mut Book, latest: Latest, list: Option<Versions>) {
+        let now = book.last_check.unwrap_or(UNIX_EPOCH) + CHECK_INTERVAL;
+        assert!(book.start_check(false, now));
+        book.latest_found("one", latest);
+        if let Some(list) = list {
+            book.versions_found("one", list);
+        }
+        book.finish_check(now);
+    }
+
     /// The same answers for both apps. `None` is a failure.
     fn check(book: &mut Book, asked: bool, latest: Option<&str>, list: Option<&[&str]>) {
         // Long after the check before.
@@ -491,8 +530,7 @@ mod tests {
                 book.latest_found(app.id, Latest::Known(version(latest)));
             }
             if let Some(list) = list {
-                let list = list.iter().copied().map(version).collect();
-                book.versions_found(app.id, list);
+                book.versions_found(app.id, versions(list, true));
             }
         }
         book.finish_check(now);
@@ -611,6 +649,7 @@ mod tests {
         assert!(book.start_check(true, minutes(1)));
         for app in &CATALOG {
             book.latest_found(app.id, Latest::Unsupported);
+            book.versions_found(app.id, versions(&[], true));
         }
         book.finish_check(minutes(2));
 
@@ -633,6 +672,90 @@ mod tests {
         check(&mut book, false, Some("0.3.0"), None);
         assert_eq!(one(&book).versions, ["0.3.0", "0.2.0", "0.1.1"]);
         assert!(!one(&book).versions_failed);
+    }
+
+    #[test]
+    fn the_versions_that_could_be_read_are_offered() {
+        let latest = || Latest::Known(version("0.4.0"));
+        let mut book = new_book();
+
+        // The information of 0.3.0 does not arrive.
+        check_one(
+            &mut book,
+            latest(),
+            Some(versions(&["0.4.0", "0.2.0"], false)),
+        );
+        assert_eq!(one(&book).versions, ["0.4.0", "0.2.0"]);
+        assert!(one(&book).versions_failed);
+
+        // What was read once stays, whatever fails the next time.
+        check_one(
+            &mut book,
+            latest(),
+            Some(versions(&["0.4.0", "0.1.0"], false)),
+        );
+        assert_eq!(one(&book).versions, ["0.4.0", "0.2.0", "0.1.0"]);
+        assert!(one(&book).versions_failed);
+        check_one(&mut book, latest(), None);
+        assert_eq!(one(&book).versions, ["0.4.0", "0.2.0", "0.1.0"]);
+        assert!(one(&book).versions_failed);
+
+        // 0.1.0 is not among the last ten any more.
+        let all = ["0.4.0", "0.3.0", "0.2.0"];
+        check_one(&mut book, latest(), Some(versions(&all, true)));
+        assert_eq!(one(&book).versions, all);
+        assert!(!one(&book).versions_failed);
+
+        // Nothing older is missing from a list that was complete once.
+        check_one(
+            &mut book,
+            latest(),
+            Some(versions(&["0.5.0", "0.2.0"], false)),
+        );
+        assert_eq!(one(&book).versions, ["0.5.0", "0.4.0", "0.3.0", "0.2.0"]);
+        assert!(!one(&book).versions_failed);
+    }
+
+    #[test]
+    fn the_newest_version_for_this_computer_is_the_latest() {
+        let older = || Some(versions(&["0.1.1", "0.1.0"], true));
+        let mut book = new_book();
+
+        check_one(&mut book, Latest::Unsupported, older());
+        assert_eq!(one(&book).situation, Situation::NotInstalled);
+        assert_eq!(one(&book).latest.as_deref(), Some("0.1.1"));
+        assert_eq!(one(&book).versions, ["0.1.1", "0.1.0"]);
+
+        book.installed_read("one", Some(version("0.1.1")));
+        assert_eq!(one(&book).situation, Situation::Latest);
+
+        // Going back avoids it like any latest version.
+        install(&mut book, "0.1.0");
+        assert_eq!(book.avoided("one"), Some(&version("0.1.1")));
+        assert_eq!(one(&book).situation, Situation::HeldBack);
+
+        // The file for this computer was added to the release later.
+        check_one(&mut book, Latest::Known(version("0.2.0")), older());
+        assert_eq!(one(&book).latest.as_deref(), Some("0.2.0"));
+        assert_eq!(one(&book).situation, Situation::UpdateAvailable);
+    }
+
+    #[test]
+    fn no_version_for_this_computer_is_said_only_when_all_were_read() {
+        // The latest release has no file for this computer, and an older one may have.
+        let mut book = new_book();
+        assert!(book.start_check(false, minutes(1)));
+        book.latest_found("one", Latest::Unsupported);
+        assert_eq!(one(&book).situation, Situation::Unknown);
+        book.finish_check(minutes(1));
+        assert_eq!(one(&book).situation, Situation::Unknown);
+
+        check_one(&mut book, Latest::Unsupported, Some(versions(&[], false)));
+        assert_eq!(one(&book).situation, Situation::Unknown);
+        check_one(&mut book, Latest::Unsupported, Some(versions(&[], true)));
+        assert_eq!(one(&book).situation, Situation::Unsupported);
+        check_one(&mut book, Latest::Unsupported, None);
+        assert_eq!(one(&book).situation, Situation::Unsupported);
     }
 
     #[test]
