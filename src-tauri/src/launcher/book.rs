@@ -257,10 +257,12 @@ impl Book {
             return;
         };
         app.release = latest;
-        app.settle_latest();
+        let mut list_read = false;
         if let Some(check) = &mut self.check {
             check.latest.insert(app.managed.id);
+            list_read = check.lists.contains(app.managed.id);
         }
+        app.settle_latest(list_read);
     }
 
     /// Only for an answer, like `latest_found`. An incomplete one is added to what is known.
@@ -276,7 +278,7 @@ impl Book {
         } else {
             app.list.get_or_insert_default().extend(found);
         }
-        app.settle_latest();
+        app.settle_latest(true);
         if let Some(check) = &mut self.check {
             check.lists.insert(app.managed.id);
         }
@@ -292,10 +294,7 @@ impl Book {
             let id = app.managed.id;
             let list_read = check.lists.contains(id);
             app.list_failed = !list_read || app.missing.is_some();
-            // Without a file for this PC in the latest release, the list has to tell.
-            let found_out = check.latest.contains(id)
-                && (app.release != Latest::Unsupported || list_read)
-                && app.settle_latest();
+            let found_out = check.latest.contains(id) && app.settle_latest(list_read);
             all_found_out &= found_out;
             if found_out {
                 if matches!(app.problem, Some((Problem::CheckFailed, _))) {
@@ -441,13 +440,13 @@ impl App {
     }
 
     /// When the latest release has no file for this PC, the newest version that has one is the
-    /// latest. `false` when that cannot be told now, and then the last answer stays.
-    fn settle_latest(&mut self) -> bool {
+    /// latest. Only a list that was read in the same check tells that. `false` when it cannot
+    /// be told now, and then the last answer stays.
+    fn settle_latest(&mut self, list_read: bool) -> bool {
         self.latest = if self.release == Latest::Unsupported {
-            let Some(list) = &self.list else { return false };
-            let newest = list.last();
+            let newest = self.list.as_ref().and_then(BTreeSet::last);
             // Without a newest version, any that is missing is newer.
-            if self.missing.as_ref() > newest {
+            if !list_read || self.missing.as_ref() > newest {
                 return false;
             }
             newest.cloned().map_or(Latest::Unsupported, Latest::Known)
@@ -798,6 +797,20 @@ mod tests {
             check_one(&mut book, false, Latest::Unsupported, Some(missing()));
             assert_eq!(one(&book).problem, Some(Problem::CheckFailed));
         }
+    }
+
+    #[test]
+    fn an_old_list_does_not_bring_back_an_older_latest() {
+        let mut book = new_book();
+        let list = versions(&["0.1.0"], &[]);
+        check_one(&mut book, true, Latest::Known(version("0.1.0")), Some(list));
+        check_one(&mut book, true, Latest::Known(version("0.2.0")), None);
+
+        // 0.3.0 came out for another computer, and the list does not arrive again.
+        check_one(&mut book, true, Latest::Unsupported, None);
+
+        assert_eq!(one(&book).latest.as_deref(), Some("0.2.0"));
+        assert_eq!(one(&book).problem, Some(Problem::CheckFailed));
     }
 
     #[test]

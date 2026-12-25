@@ -55,6 +55,7 @@ const situations: Row[] = [
   ["版がないが、入っている", { ...unsupported, installed: "0.1.1" }, "この PC 向けの版はありません", null,    null],
   ["公開の方が古い",         newer,        "0.2.0 が入っています。公開されている最新は 0.1.1",    "0.2.0", null],
   ["分からない",             unknown,      "0.1.1 が入っています。最新の版を確かめられませんでした", "0.1.1", null],
+  ["分からないが、選べる版はある", { ...unknownNotInstalled, versions: ["0.1.1", "0.1.0"] }, "最新の版を確かめられませんでした", "0.1.1", "install"],
   ["分からず、入っていない", unknownNotInstalled, "最新の版を確かめられませんでした",             null,    null],
 ];
 
