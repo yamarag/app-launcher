@@ -273,5 +273,5 @@ Tauri（`tauri-cli-v2.13.1`）のインストーラーの元になるコード�
 ## 持ち主に頼むこと
 
 - Codex の自動レビューの設定（[#1](https://github.com/yamarag/app-launcher/issues/1)）
-- 本体ができたら、Windows の実機での確認
+- Windows の実機での確認（[#3](https://github.com/yamarag/app-launcher/issues/3)）と、Mac での残りの確認（[#4](https://github.com/yamarag/app-launcher/issues/4)）
 - リリースの前に、ランチャー専用の署名の鍵の用意
