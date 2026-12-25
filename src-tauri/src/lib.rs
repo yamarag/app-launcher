@@ -43,7 +43,11 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
     use tauri::test::MockRuntime;
+
+    use crate::catalog::CATALOG;
 
     /// The shared release workflow cannot see a mistake here, and a launcher that is released
     /// with one never gets an update again.
@@ -64,5 +68,17 @@ mod tests {
             context.config().bundle.create_updater_artifacts,
             tauri::utils::config::Updater::Bool(false)
         );
+    }
+
+    #[test]
+    fn the_launcher_has_a_key_of_its_own() {
+        let context = super::context::<MockRuntime>();
+        let key = context.config().plugins.0["updater"]["pubkey"]
+            .as_str()
+            .unwrap();
+
+        let text = String::from_utf8(STANDARD.decode(key).expect("base64")).expect("UTF-8");
+        minisign_verify::PublicKey::decode(&text).expect("a public key");
+        assert!(CATALOG.iter().all(|app| app.pubkey != key));
     }
 }
