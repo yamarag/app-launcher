@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
@@ -19,7 +19,11 @@ function start(backend: Backend) {
   root.style.width = "max-content";
   // ブラウザで開いた開発用の表示には、大きさを変える窓がない
   const resize = isTauri()
-    ? windowSizer(getCurrentWindow(), { height: innerHeight, scale: devicePixelRatio })
+    ? windowSizer(
+        getCurrentWindow(),
+        { height: innerHeight, scale: devicePixelRatio },
+        currentMonitor,
+      )
     : () => {};
   fitWindow(root, resize);
 }
