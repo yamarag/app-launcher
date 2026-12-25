@@ -14,7 +14,9 @@ export function keptPicks(before: LauncherState | null, after: LauncherState, pi
     const previous = before?.apps.find(({ id }) => id === app.id);
     if (version === undefined || !previous) continue;
     const ended = previous.job !== null && app.job === null;
-    if (ended || previous.installed !== app.installed || !app.versions.includes(version)) continue;
+    // 入れている間は、入っている版が先に変わる。忘れるのは、作業が終わるとき
+    const changed = app.job === null && previous.installed !== app.installed;
+    if (ended || changed || !app.versions.includes(version)) continue;
     kept[app.id] = version;
   }
   return kept;

@@ -148,6 +148,15 @@ it("入れ終わると、初めの版に戻る", async () => {
   expect(field()).toHaveValue("0.2.0");
 });
 
+it("入れ替えの途中で入っている版が変わっても、入れている版を出し続ける", async () => {
+  const { send } = await open();
+  pick("0.1.0");
+  await press(button("この版に戻す"));
+  const placed = appState({ installed: "0.1.0", job: { kind: "placing" } });
+  act(() => send(launcherState({ apps: [placed] })));
+  expect(field()).toHaveValue("0.1.0");
+});
+
 it("入れるのに失敗して終わったら、入れようとした版にする", async () => {
   const { send } = await open();
   pick("0.1.0");
