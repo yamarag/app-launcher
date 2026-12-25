@@ -443,7 +443,7 @@ mod tests {
         fn versions(&self, _: &ManagedApp) -> Result<Versions, FetchProblem> {
             Ok(Versions {
                 found: ["0.2.0", "0.1.1", "0.1.0"].map(version).into(),
-                complete: true,
+                missing: Vec::new(),
             })
         }
 

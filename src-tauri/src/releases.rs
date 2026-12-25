@@ -51,8 +51,8 @@ pub enum FetchProblem {
 pub struct Versions {
     /// Newest first.
     pub found: Vec<Version>,
-    /// `false` when the information of some version did not arrive.
-    pub complete: bool,
+    /// The versions whose information did not arrive, newest first.
+    pub missing: Vec<Version>,
 }
 
 /// The part of a release in the GitHub API that is read here.
@@ -139,13 +139,17 @@ async fn versions_from<R: Runtime>(
     // The lock is never held across an `await`, and the map is whole even after a panic.
     let answers = || known.lock().unwrap_or_else(PoisonError::into_inner);
     let mut offered = Vec::new();
-    let mut complete = true;
+    let mut missing = Vec::new();
     let mut network_failures = 0;
     // One after another, so that a broken network stops the requests.
     for version in release_versions(&releases) {
         let remembered = answers().get(&version).copied();
         let has_file = match remembered {
             Some(has_file) => has_file,
+            None if network_failures == 2 => {
+                missing.push(version);
+                continue;
+            }
             None => match check(app, pubkey, version_url(&version)).await {
                 Ok((_, announced)) if announced == version => true,
                 // `download` would refuse it. It may be put right later.
@@ -154,17 +158,15 @@ async fn versions_from<R: Runtime>(
                 Err(Error::Serialization(_) | Error::Semver(_)) => continue,
                 Err(error) if fetch_problem(&error) == FetchProblem::Unsupported => false,
                 Err(error) => {
-                    eprintln!("cannot read the information of {version}: {error}");
-                    complete = false;
+                    // Without the error itself: it may hold a URL that lets anyone download.
+                    eprintln!("the information of {version} does not arrive");
+                    missing.push(version);
                     // The release has the information, so `ReleaseNotFound`, which the plugin
                     // gives for every status that is not a success (429 and 5xx too), says
                     // only that this one does not arrive now. Anything else may be the
                     // network. Each such failure can take as long as `CHECK_TIMEOUT`.
                     if !matches!(error, Error::ReleaseNotFound) {
                         network_failures += 1;
-                        if network_failures == 2 {
-                            break;
-                        }
                     }
                     continue;
                 }
@@ -177,7 +179,7 @@ async fn versions_from<R: Runtime>(
     }
     Ok(Versions {
         found: offered,
-        complete,
+        missing,
     })
 }
 
@@ -458,19 +460,11 @@ mod tests {
         ))
     }
 
-    /// The answer when the information of every version arrived.
-    fn all(numbers: &[&str]) -> Result<Versions, FetchProblem> {
+    fn answer(found: &[&str], missing: &[&str]) -> Result<Versions, FetchProblem> {
+        let versions = |numbers: &[&str]| numbers.iter().copied().map(version).collect();
         Ok(Versions {
-            found: numbers.iter().copied().map(version).collect(),
-            complete: true,
-        })
-    }
-
-    /// The answer when the information of some version did not arrive.
-    fn some(numbers: &[&str]) -> Result<Versions, FetchProblem> {
-        all(numbers).map(|versions| Versions {
-            complete: false,
-            ..versions
+            found: versions(found),
+            missing: versions(missing),
         })
     }
 
@@ -752,7 +746,7 @@ mod tests {
         server.serve("/0.0.2.json", other.0, other.1);
         let known = Mutex::default();
 
-        assert_eq!(list(&server, &known), all(&["0.2.0"]));
+        assert_eq!(list(&server, &known), answer(&["0.2.0"], &[]));
         assert_eq!(
             *known.lock().unwrap(),
             BTreeMap::from([(version("0.2.0"), true), (version("0.3.0"), false)])
@@ -769,7 +763,7 @@ mod tests {
         );
 
         server.requests.lock().unwrap().clear();
-        assert_eq!(list(&server, &known), all(&["0.2.0"]));
+        assert_eq!(list(&server, &known), answer(&["0.2.0"], &[]));
         // What is certain is not asked again.
         assert_eq!(server.paths(), ["/releases", "/0.1.0.json", "/0.0.2.json"]);
     }
@@ -785,7 +779,7 @@ mod tests {
         server.serve("/releases", 200, release_list_with(&releases));
         server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
 
-        assert_eq!(list(&server, &Mutex::default()), all(&["0.2.0"]));
+        assert_eq!(list(&server, &Mutex::default()), answer(&["0.2.0"], &[]));
         // The others are not asked for.
         assert_eq!(server.paths(), ["/releases", "/0.2.0.json"]);
     }
@@ -802,14 +796,18 @@ mod tests {
             server.publish("0.1.0", OLD_FILE, OLD_SIGNATURE);
             let known = Mutex::default();
 
-            assert_eq!(list(&server, &known), some(&["0.3.0", "0.1.0"]), "{status}");
+            assert_eq!(
+                list(&server, &known),
+                answer(&["0.3.0", "0.1.0"], &["0.2.0"]),
+                "{status}"
+            );
 
             // The next time only what is missing is asked for.
             server.publish("0.2.0", NEW_FILE, NEW_SIGNATURE);
             server.requests.lock().unwrap().clear();
             assert_eq!(
                 list(&server, &known),
-                all(&["0.3.0", "0.2.0", "0.1.0"]),
+                answer(&["0.3.0", "0.2.0", "0.1.0"], &[]),
                 "{status}"
             );
             assert_eq!(server.paths(), ["/releases", "/0.2.0.json"]);
@@ -819,19 +817,25 @@ mod tests {
     #[test]
     fn the_list_stops_when_the_network_fails_twice() {
         let server = Server::start();
-        let tags = ["v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", "v0.1.0"];
+        let tags = ["v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", "v0.1.0", "v0.0.1"];
         server.serve("/releases", 200, release_list(&tags));
         for number in ["0.5.0", "0.3.0", "0.1.0"] {
             server.publish(number, NEW_FILE, NEW_SIGNATURE);
         }
         server.serve("/0.4.0.json", 0, "");
         server.serve("/0.2.0.json", 0, "");
-        let known = Mutex::default();
+        let known = Mutex::<BTreeMap<Version, bool>>::default();
 
-        assert_eq!(list(&server, &known), some(&["0.5.0", "0.3.0"]));
+        // It was read before, so it needs no network.
+        known.lock().unwrap().insert(version("0.0.1"), true);
+
+        assert_eq!(
+            list(&server, &known),
+            answer(&["0.5.0", "0.3.0", "0.0.1"], &["0.4.0", "0.2.0", "0.1.0"])
+        );
         assert_eq!(
             *known.lock().unwrap(),
-            BTreeMap::from([(version("0.5.0"), true), (version("0.3.0"), true)])
+            BTreeMap::from(["0.5.0", "0.3.0", "0.0.1"].map(|number| (version(number), true)))
         );
         assert!(!server.paths().contains(&"/0.1.0.json".to_string()));
     }
