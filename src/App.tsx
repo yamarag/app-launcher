@@ -11,7 +11,8 @@ export default function App({ backend = tauriBackend }: { backend?: Backend }) {
     <>
       <main>
         <h1 className="sr-only">AppLauncher</h1>
-        <ul className="px-[26px]">
+        {/* Safari の仲間は、点を消した `ul` を一覧として読まない */}
+        <ul role="list" className="px-[26px]">
           {state?.apps.map((app) => (
             <AppRow
               key={app.id}
@@ -21,7 +22,8 @@ export default function App({ backend = tauriBackend }: { backend?: Backend }) {
               picked={picks[app.id]}
               onPick={(version) => pick(app.id, version)}
               onInstall={(version) => {
-                // 入れている間、欄にはこの版を出し続ける
+                // 入れている間、欄にはこの版を出し続ける。Rust が断ると選んだままになるが、
+                // 欄とボタンは同じ版を指すので、押し直せるだけで困らない
                 pick(app.id, version);
                 backend.installVersion(app.id, version).catch(console.error);
               }}

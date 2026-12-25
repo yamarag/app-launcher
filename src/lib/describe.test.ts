@@ -7,6 +7,7 @@ import {
   compareVersions,
   describe as statusText,
   initialVersion,
+  shownVersion,
   versionLabel,
 } from "./describe";
 
@@ -51,6 +52,7 @@ const situations: Row[] = [
   ["取得中で割合が不明",     { job: { kind: "downloading", percent: null } },  "取得しています…",    "0.2.0", null],
   ["入れ替え中",             { job: { kind: "placing" } },                    "入れ替えています…",  "0.2.0", null],
   ["この PC 向けの版がない", unsupported,  "この PC 向けの版はありません",                        null,    null],
+  ["版がないが、入っている", { ...unsupported, installed: "0.1.1" }, "この PC 向けの版はありません", null,    null],
   ["公開の方が古い",         newer,        "0.2.0 が入っています。公開されている最新は 0.1.1",    "0.2.0", null],
   ["分からない",             unknown,      "0.1.1 が入っています。最新の版を確かめられませんでした", "0.1.1", null],
   ["分からず、入っていない", unknownNotInstalled, "最新の版を確かめられませんでした",             null,    null],
@@ -128,6 +130,14 @@ it("失敗した版がもう選べないときは、状況の表のとおり", (
   const app = appState(failed("downloadFailed", "0.3.0"));
   expect(initialVersion(app)).toBe("0.2.0");
   expect(action(app, "0.2.0")).toBe("update");
+});
+
+it("版がなければ、選んだ版が残っていても欄を出さない", () => {
+  const app = appState({ situation: "unsupported", tried: "0.2.0" });
+  expect(initialVersion(app)).toBeNull();
+  expect(shownVersion(app, "0.1.0")).toBeNull();
+  expect(shownVersion(appState(), "0.1.0")).toBe("0.1.0");
+  expect(shownVersion(appState(), undefined)).toBe("0.2.0");
 });
 
 it("最新の版に印を付ける", () => {

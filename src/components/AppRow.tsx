@@ -1,12 +1,12 @@
-import { useId } from "react";
+import { useCallback, useId, useRef } from "react";
 import displayControl from "@/assets/apps/display-control.svg?no-inline";
 import type { AppState } from "@/lib/backend";
 import {
   ACTION_LABELS,
   action,
   describe,
-  initialVersion,
   OPEN_LABEL,
+  shownVersion,
   VERSIONS_FAILED,
   versionLabel,
 } from "@/lib/describe";
@@ -40,15 +40,24 @@ interface Props {
 
 export default function AppRow({ app, checking, busy, picked, onPick, onInstall, onOpen }: Props) {
   const heading = useId();
-  const version = picked ?? initialVersion(app);
+  const row = useRef<HTMLLIElement>(null);
+  // 入れ始めると主なボタンは消える。そこにフォーカスがあれば、行に残して場所を見失わないようにする
+  const keepPlace = useCallback((button: HTMLButtonElement) => {
+    return () => {
+      if (document.activeElement === button) row.current?.focus();
+    };
+  }, []);
+  const version = shownVersion(app, picked);
   const main = action(app, version);
   const working = app.job !== null;
   const icon = ICONS[app.id];
 
   return (
     <li
+      ref={row}
+      tabIndex={-1}
       aria-labelledby={heading}
-      className="grid grid-cols-[40px_minmax(0,1fr)_118px_112px_52px] items-center gap-x-4 gap-y-0.5 border-b border-line py-3 last:border-b-0"
+      className="grid grid-cols-[40px_minmax(0,1fr)_118px_112px_52px] items-center gap-x-4 gap-y-0.5 border-b border-line py-3 last:border-b-0 focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-ink"
     >
       <span
         className={`col-start-1 row-span-2 row-start-1 size-[34px] ${app.installed === null ? "opacity-35" : ""}`}
@@ -70,7 +79,7 @@ export default function AppRow({ app, checking, busy, picked, onPick, onInstall,
           value={version}
           disabled={working}
           onChange={(event) => onPick(event.target.value)}
-          className="col-start-3 row-span-2 row-start-1 min-w-0 rounded-md border border-control bg-bg px-2 py-1.5 text-[14px] text-ink tabular-nums focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:opacity-40"
+          className="col-start-3 row-span-2 row-start-1 min-w-0 rounded-md border border-control bg-bg px-2 py-1.5 text-[14px] text-ink tabular-nums focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:border-line disabled:text-soft disabled:opacity-100"
         >
           {app.versions.map((option) => (
             <option key={option} value={option}>
@@ -82,10 +91,11 @@ export default function AppRow({ app, checking, busy, picked, onPick, onInstall,
       )}
       {main && version !== null && (
         <button
+          ref={keepPlace}
           type="button"
           aria-disabled={busy}
           onClick={() => !busy && onInstall(version)}
-          className={`col-start-4 row-span-2 row-start-1 bg-go py-2 font-bold text-on-go ${buttonStyle}`}
+          className={`col-start-4 row-span-2 row-start-1 bg-go py-2 font-bold text-on-go aria-disabled:bg-transparent aria-disabled:ring-1 aria-disabled:ring-line aria-disabled:ring-inset ${buttonStyle}`}
         >
           {ACTION_LABELS[main]}
         </button>

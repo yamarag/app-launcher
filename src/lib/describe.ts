@@ -68,6 +68,7 @@ function failedVersion({ tried, versions }: AppState): string | null {
 
 /** 選ぶ欄の初め。`null` なら欄を出さない */
 export function initialVersion(app: AppState): string | null {
+  if (app.situation === "unsupported") return null;
   const failed = failedVersion(app);
   if (failed !== null) return failed;
   switch (app.situation) {
@@ -79,9 +80,12 @@ export function initialVersion(app: AppState): string | null {
     case "newerThanLatest":
     case "unknown":
       return app.installed;
-    case "unsupported":
-      return null;
   }
+}
+
+/** 選ぶ欄に出す版。欄を出さないときは、選んだ版があっても `null` */
+export function shownVersion(app: AppState, picked: string | undefined): string | null {
+  return app.situation === "unsupported" ? null : (picked ?? initialVersion(app));
 }
 
 /** 主なボタン。`null` なら出さない */

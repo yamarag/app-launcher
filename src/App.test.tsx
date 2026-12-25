@@ -159,10 +159,67 @@ it("入れ替えの途中で入っている版が変わっても、入れてい�
 
 it("入れるのに失敗して終わったら、入れようとした版にする", async () => {
   const { send } = await open();
+  act(() => send(downloading(10)));
+  const failed = appState({ problem: "downloadFailed", tried: "0.1.0" });
+  act(() => send(launcherState({ apps: [failed] })));
+  expect(field()).toHaveValue("0.1.0");
+  expect(button("もう一度")).toBeInTheDocument();
+});
+
+it("作業が終わったら、選んだのを忘れる", async () => {
+  const { send } = await open();
   pick("0.1.0");
   act(() => send(downloading(10)));
-  act(() => send(launcherState({ apps: [appState()] })));
+  act(() => send(launcherState()));
   expect(field()).toHaveValue("0.2.0");
+});
+
+it("押せないものは、薄くせずに色で見せる", async () => {
+  const { send } = await open(two);
+  act(() => send(launcherState({ ...downloading(62), checking: true })));
+  const controls = [
+    field(),
+    button("開く"),
+    button("更新する", "ほかのアプリ"),
+    screen.getByRole("button", { name: "確かめています…" }),
+  ];
+  for (const control of controls) {
+    expect(control.className).not.toMatch(/disabled:opacity-(?!100)/);
+    expect(control.className).toMatch(/disabled:text-soft/);
+  }
+});
+
+it("一覧は、点を消しても一覧と読まれる", async () => {
+  await open();
+  expect(screen.getByRole("list")).toHaveAttribute("role", "list");
+});
+
+it("この PC 向けの版がなければ、選んだ版や失敗した版が残っていても、欄を出さない", async () => {
+  const { send } = await open();
+  pick("0.1.0");
+  const unsupported = appState({ situation: "unsupported", tried: "0.2.0" });
+  act(() => send(launcherState({ apps: [unsupported] })));
+  expect(row().queryByRole("combobox")).not.toBeInTheDocument();
+  expect(row().queryByRole("button", { name: "もう一度" })).not.toBeInTheDocument();
+  expect(button("開く")).toBeInTheDocument();
+});
+
+it("押した主なボタンが入れ始めて消えたら、行にフォーカスを移す", async () => {
+  const { send } = await open(two);
+  button("更新する").focus();
+  await press(button("更新する"));
+  act(() => send(downloading(1)));
+  const item = screen.getByRole("listitem", { name: NAME });
+  expect(item).toHaveFocus();
+  expect(item).toHaveAttribute("tabindex", "-1");
+});
+
+it("フォーカスがほかにあれば、入れ始めても動かさない", async () => {
+  const { send } = await open(two);
+  const check = screen.getByRole("button", { name: "今すぐ確かめる" });
+  check.focus();
+  act(() => send(downloading(1)));
+  expect(check).toHaveFocus();
 });
 
 it("「もう一度」の間も、入れている版を出し続ける", async () => {
