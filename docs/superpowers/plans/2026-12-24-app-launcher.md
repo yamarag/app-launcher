@@ -271,7 +271,7 @@ pub fn is_due(last_check: Option<SystemTime>, now: SystemTime) -> bool; // 1時�
   - `a_problem_goes_away_when_trying_again`：`begin_install` で `problem` と `tried` が消える。`ChangedMeanwhile` でも `problem` は出ない
   - `checks_every_hour`：`None` → true、59分 → false、60分 → true、時計が戻って未来 → true
   - `the_state_has_the_shape_the_window_expects`：`get_state` の JSON 全体を1つ書いて比べる
-- [ ] **Step 2:** 落ちるのを確かめる → 実装する。入れる仕事は専用のスレッドで行い、主スレッドを待たせない。確認の仕事は1分ごとに `is_due` を見る。`Placing` の間は、窓の `CloseRequested` と、アプリの終了（Mac の ⌘Q など、`RunEvent::ExitRequested`）を止める
+- [ ] **Step 2:** 落ちるのを確かめる → 実装する。入れる仕事は専用のスレッドで行い、主スレッドを待たせない。確認の仕事は1分ごとに `is_due` を見る。`Placing` の間は、窓の `CloseRequested` と `RunEvent::ExitRequested` を止める。Mac の ⌘Q やログアウトは `ExitRequested` を通らないので、`RunEvent::Exit` で、入れ替えが終わるのを60秒まで待つ
 - [ ] **Step 3:** テストが通るのを確かめ、コミット `feat: keep the state and run installs`
 
 ### Task 7: 一覧の画面
